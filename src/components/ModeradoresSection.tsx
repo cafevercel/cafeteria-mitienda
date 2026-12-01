@@ -6,10 +6,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Calendar as CalendarPicker } from "@/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { format, isSameDay } from "date-fns";
+import { es } from "date-fns/locale";
 import { 
   Shield, Plus, Edit, Trash2, Calendar, ClipboardList, Loader2, UserCheck, UserX, Phone, 
   ClipboardCheck, FileSpreadsheet, Download, AlertTriangle, Eye, CheckCircle2, XCircle,
-  PackageCheck, ArrowRightLeft, Layers
+  PackageCheck, ArrowRightLeft, Layers, X
 } from 'lucide-react';
 import { toast } from "@/hooks/use-toast";
 import {
@@ -82,6 +86,8 @@ export default function ModeradoresSection() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [bitacoraFilter, setBitacoraFilter] = useState<BitacoraFilter>('todos');
+  const [entregasDateFilter, setEntregasDateFilter] = useState<Date | undefined>(undefined);
+  const [datePopoverOpen, setDatePopoverOpen] = useState(false);
 
   // Inventarios
   const [inventariosList, setInventariosList] = useState<any[]>([]);
@@ -271,6 +277,8 @@ export default function ModeradoresSection() {
   const handleOpenBitacora = async (mod: Moderador) => {
     setSelectedModerador(mod);
     setBitacoraFilter('todos');
+    setEntregasDateFilter(undefined);
+    setDatePopoverOpen(false);
     setShowOptionsDialog(false);
     setShowBitacoraDialog(true);
     try {
@@ -371,7 +379,15 @@ export default function ModeradoresSection() {
     return groups;
   };
 
-  const filteredLogs = logs.filter(log => matchesFilter(log, bitacoraFilter));
+  const filteredLogs = logs.filter(log => {
+    if (!matchesFilter(log, bitacoraFilter)) return false;
+    if (bitacoraFilter === 'entregas' && entregasDateFilter) {
+      const logDate = new Date(log.fecha);
+      if (Number.isNaN(logDate.getTime())) return false;
+      return isSameDay(logDate, entregasDateFilter);
+    }
+    return true;
+  });
   const groupedLogs = groupLogsByDate(filteredLogs);
 
   const filterCounts: Record<BitacoraFilter, number> = {
@@ -477,18 +493,21 @@ export default function ModeradoresSection() {
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center bg-white p-6 rounded-lg shadow-sm border border-orange-100">
-        <div>
-          <h2 className="text-2xl font-bold text-orange-900 flex items-center gap-2">
-            <Shield className="w-6 h-6 text-orange-600" />
-            Moderadores de Almacén
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sm:gap-4 bg-white p-4 sm:p-6 rounded-lg shadow-sm border border-orange-100">
+        <div className="min-w-0">
+          <h2 className="text-xl sm:text-2xl font-bold text-orange-900 flex items-center gap-2">
+            <Shield className="w-5 h-5 sm:w-6 sm:h-6 text-orange-600 shrink-0" />
+            <span className="truncate">Moderadores de Almacén</span>
           </h2>
-          <p className="text-sm text-orange-600 mt-1">
+          <p className="text-xs sm:text-sm text-orange-600 mt-1">
             Gestiona los accesos y audita la bitácora diaria de acciones de tus moderadores
           </p>
         </div>
-        <Button onClick={handleOpenAdd} className="bg-orange-600 hover:bg-orange-700 text-white flex items-center gap-2">
+        <Button
+          onClick={handleOpenAdd}
+          className="bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center gap-2 w-full sm:w-auto shrink-0"
+        >
           <Plus className="w-4 h-4" /> Nuevo Moderador
         </Button>
       </div>
@@ -498,7 +517,7 @@ export default function ModeradoresSection() {
           <Loader2 className="w-8 h-8 animate-spin text-orange-600" />
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5 lg:gap-6">
           {moderadores.map(mod => (
             <Card
               key={mod.id}
@@ -506,18 +525,18 @@ export default function ModeradoresSection() {
                 setSelectedModerador(mod);
                 setShowOptionsDialog(true);
               }}
-              className="hover:shadow-md cursor-pointer transition-all duration-200 border-orange-100 hover:border-orange-300 relative overflow-hidden group"
+              className="hover:shadow-md active:scale-[0.99] cursor-pointer transition-all duration-200 border-orange-100 hover:border-orange-300 relative overflow-hidden group"
             >
               <div className={`absolute top-0 left-0 w-1.5 h-full ${mod.activo ? 'bg-emerald-500' : 'bg-gray-300'}`}></div>
-              <CardHeader className="pb-2">
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-2">
-                    <div className="p-2 bg-orange-50 rounded-full text-orange-600 group-hover:bg-orange-100 transition-colors">
-                      <Shield className="w-5 h-5" />
+              <CardHeader className="p-4 sm:p-6 pb-2 sm:pb-2">
+                <div className="flex justify-between items-start gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 bg-orange-50 rounded-full text-orange-600 group-hover:bg-orange-100 transition-colors shrink-0">
+                      <Shield className="w-4 h-4 sm:w-5 sm:h-5" />
                     </div>
-                    <div>
-                      <CardTitle className="text-lg font-bold text-gray-800">{mod.nombre}</CardTitle>
-                      <span className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full mt-1 border ${
+                    <div className="min-w-0">
+                      <CardTitle className="text-base sm:text-lg font-bold text-gray-800 truncate">{mod.nombre}</CardTitle>
+                      <span className={`inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold px-2 py-0.5 rounded-full mt-1 border ${
                         mod.activo 
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
                           : 'bg-gray-50 text-gray-600 border-gray-200'
@@ -536,14 +555,14 @@ export default function ModeradoresSection() {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="pt-2 text-sm text-gray-600">
+              <CardContent className="p-4 sm:p-6 pt-1 sm:pt-2 text-xs sm:text-sm text-gray-600">
                 {mod.telefono && (
-                  <div className="flex items-center gap-1.5 mt-2">
-                    <Phone className="w-4 h-4 text-gray-400" />
-                    <span>{mod.telefono}</span>
+                  <div className="flex items-center gap-1.5 mt-1.5 sm:mt-2 min-w-0">
+                    <Phone className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-gray-400 shrink-0" />
+                    <span className="truncate">{mod.telefono}</span>
                   </div>
                 )}
-                <div className="flex items-center gap-1.5 mt-4 text-orange-700 font-medium group-hover:translate-x-1 transition-transform">
+                <div className="flex items-center gap-1.5 mt-3 sm:mt-4 text-orange-700 font-medium group-hover:translate-x-1 transition-transform">
                   <span>Tocar para gestionar</span>
                   <span>→</span>
                 </div>
@@ -552,11 +571,11 @@ export default function ModeradoresSection() {
           ))}
 
           {moderadores.length === 0 && (
-            <div className="col-span-full text-center py-12 bg-white rounded-lg border border-dashed border-orange-200">
-              <Shield className="w-12 h-12 text-orange-300 mx-auto mb-3" />
-              <p className="text-gray-500 font-medium">No hay cuentas de moderadores registradas</p>
+            <div className="col-span-full text-center py-10 px-4 sm:py-12 bg-white rounded-lg border border-dashed border-orange-200">
+              <Shield className="w-10 h-10 sm:w-12 sm:h-12 text-orange-300 mx-auto mb-3" />
+              <p className="text-sm sm:text-base text-gray-500 font-medium">No hay cuentas de moderadores registradas</p>
               <p className="text-xs text-gray-400 mt-1">Crea una cuenta para delegar la gestión del stock</p>
-              <Button onClick={handleOpenAdd} variant="outline" className="mt-4 border-orange-200 text-orange-700 hover:bg-orange-50">
+              <Button onClick={handleOpenAdd} variant="outline" className="mt-4 w-full sm:w-auto border-orange-200 text-orange-700 hover:bg-orange-50">
                 Añadir Primero
               </Button>
             </div>
@@ -566,56 +585,56 @@ export default function ModeradoresSection() {
 
       {/* OPTIONS DIALOG */}
       <Dialog open={showOptionsDialog} onOpenChange={setShowOptionsDialog}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="w-[95vw] sm:max-w-sm p-4 sm:p-6 rounded-xl">
           <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-gray-800">
+            <DialogTitle className="text-base sm:text-lg font-bold text-gray-800 pr-6 truncate">
               Gestionar: {selectedModerador?.nombre}
             </DialogTitle>
           </DialogHeader>
-          <div className="grid grid-cols-1 gap-3 py-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:gap-3 py-2 sm:py-4">
             <Button
               onClick={() => selectedModerador && handleOpenBitacora(selectedModerador)}
-              className="bg-orange-50 border border-orange-200 text-orange-950 hover:bg-orange-100 flex items-center justify-start gap-3 h-12 text-left"
+              className="bg-orange-50 border border-orange-200 text-orange-950 hover:bg-orange-100 flex items-center justify-start gap-3 min-h-12 h-auto py-2.5 px-3 text-left"
             >
-              <ClipboardList className="w-5 h-5 text-orange-600" />
-              <div>
+              <ClipboardList className="w-5 h-5 text-orange-600 shrink-0" />
+              <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm">Ver Bitácora</div>
-                <div className="text-xs text-orange-600 font-normal">Acciones registradas por día</div>
+                <div className="text-xs text-orange-600 font-normal whitespace-normal">Acciones registradas por día</div>
               </div>
             </Button>
 
             <Button
               onClick={() => selectedModerador && handleOpenInventarios(selectedModerador)}
-              className="bg-emerald-50 border border-emerald-200 text-emerald-950 hover:bg-emerald-100 flex items-center justify-start gap-3 h-12 text-left"
+              className="bg-emerald-50 border border-emerald-200 text-emerald-950 hover:bg-emerald-100 flex items-center justify-start gap-3 min-h-12 h-auto py-2.5 px-3 text-left"
             >
-              <ClipboardCheck className="w-5 h-5 text-emerald-600" />
-              <div>
+              <ClipboardCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+              <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm">Inventarios Realizados</div>
-                <div className="text-xs text-emerald-600 font-normal">Auditorías físicas vs virtual</div>
+                <div className="text-xs text-emerald-600 font-normal whitespace-normal">Auditorías físicas vs virtual</div>
               </div>
             </Button>
 
             <Button
               variant="outline"
               onClick={() => selectedModerador && handleOpenEdit(selectedModerador)}
-              className="flex items-center justify-start gap-3 h-12 text-left hover:bg-gray-50"
+              className="flex items-center justify-start gap-3 min-h-12 h-auto py-2.5 px-3 text-left hover:bg-gray-50"
             >
-              <Edit className="w-5 h-5 text-blue-600" />
-              <div>
+              <Edit className="w-5 h-5 text-blue-600 shrink-0" />
+              <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm">Editar Cuenta</div>
-                <div className="text-xs text-gray-500 font-normal">Cambiar nombre, teléfono o clave</div>
+                <div className="text-xs text-gray-500 font-normal whitespace-normal">Cambiar nombre, teléfono o clave</div>
               </div>
             </Button>
 
             <Button
               variant="outline"
               onClick={() => selectedModerador && handleDelete(selectedModerador)}
-              className="flex items-center justify-start gap-3 h-12 text-left hover:bg-red-50 hover:text-red-900 border-red-100"
+              className="flex items-center justify-start gap-3 min-h-12 h-auto py-2.5 px-3 text-left hover:bg-red-50 hover:text-red-900 border-red-100"
             >
-              <Trash2 className="w-5 h-5 text-red-600" />
-              <div>
+              <Trash2 className="w-5 h-5 text-red-600 shrink-0" />
+              <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm text-red-700">Eliminar Cuenta</div>
-                <div className="text-xs text-red-500 font-normal">Borrar moderador permanentemente</div>
+                <div className="text-xs text-red-500 font-normal whitespace-normal">Borrar moderador permanentemente</div>
               </div>
             </Button>
           </div>
@@ -624,9 +643,9 @@ export default function ModeradoresSection() {
 
       {/* ADD / EDIT DIALOG */}
       <Dialog open={showAddEditDialog} onOpenChange={setShowAddEditDialog}>
-        <DialogContent>
+        <DialogContent className="w-[95vw] sm:max-w-md max-h-[92vh] overflow-y-auto p-4 sm:p-6 rounded-xl">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-orange-900">
+            <DialogTitle className="text-lg sm:text-xl font-bold text-orange-900 pr-6">
               {isEditMode ? 'Editar Cuenta de Moderador' : 'Registrar Nuevo Moderador'}
             </DialogTitle>
           </DialogHeader>
@@ -677,11 +696,11 @@ export default function ModeradoresSection() {
               </Label>
             </div>
 
-            <DialogFooter className="pt-4">
-              <Button type="button" variant="outline" onClick={() => setShowAddEditDialog(false)}>
+            <DialogFooter className="pt-4 flex-col-reverse sm:flex-row gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowAddEditDialog(false)} className="w-full sm:w-auto">
                 Cancelar
               </Button>
-              <Button type="submit" className="bg-orange-600 hover:bg-orange-700 text-white">
+              <Button type="submit" className="bg-orange-600 hover:bg-orange-700 text-white w-full sm:w-auto">
                 {isEditMode ? 'Guardar Cambios' : 'Crear Moderador'}
               </Button>
             </DialogFooter>
@@ -691,16 +710,16 @@ export default function ModeradoresSection() {
 
       {/* BITACORA DIALOG */}
       <Dialog open={showBitacoraDialog} onOpenChange={setShowBitacoraDialog}>
-        <DialogContent className="w-[96vw] sm:max-w-2xl max-h-[92vh] sm:max-h-[88vh] flex flex-col p-3.5 sm:p-6 overflow-hidden gap-0">
+        <DialogContent className="w-[96vw] sm:max-w-2xl max-h-[92vh] sm:max-h-[88vh] flex flex-col p-3.5 sm:p-6 overflow-hidden gap-0 rounded-xl">
           <DialogHeader className="shrink-0 pb-2 pr-7 sm:pr-0 border-b border-gray-100">
-            <DialogTitle className="text-lg sm:text-xl font-bold text-orange-950 flex items-center gap-2">
+            <DialogTitle className="text-base sm:text-xl font-bold text-orange-950 flex items-center gap-2 min-w-0">
               <ClipboardList className="w-5 h-5 sm:w-6 sm:h-6 text-orange-600 shrink-0" />
               <span className="truncate">Bitácora: {selectedModerador?.nombre}</span>
             </DialogTitle>
           </DialogHeader>
 
           {/* SECCIÓN FIJA DE FILTROS Y RESÚMENES (SIEMPRE VISIBLE Y RESPONSIVE) */}
-          <div className="shrink-0 space-y-2 py-2.5 border-b border-gray-150 bg-white z-10">
+          <div className="shrink-0 min-w-0 space-y-2 py-2.5 border-b border-gray-150 bg-white z-10">
             {/* BARRA DE FILTROS RESPONSIVE */}
             <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-1 pt-0.5 no-scrollbar scroll-smooth">
               {filterOptions.map(opt => {
@@ -732,23 +751,73 @@ export default function ModeradoresSection() {
             </div>
 
             {/* BANNER ESPECÍFICO CUANDO SE SELECCIONA EL FILTRO ENTREGAS */}
-            {bitacoraFilter === 'entregas' && entregasFiltradas.length > 0 && (
-              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-2.5 sm:p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 shadow-xs">
-                <div>
-                  <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-blue-900 block">
-                    Resumen de Entregas Filtradas
-                  </span>
-                  <span className="text-xs text-blue-700 font-medium">
-                    {entregasFiltradas.length} {entregasFiltradas.length === 1 ? 'despacho registrado' : 'despachos registrados'}
-                  </span>
+            {bitacoraFilter === 'entregas' && (filterCounts.entregas > 0 || entregasDateFilter) && (
+              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-lg p-2.5 sm:p-3 flex flex-col gap-2 shadow-xs">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                  <div>
+                    <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-blue-900 block">
+                      Resumen de Entregas Filtradas
+                    </span>
+                    <span className="text-xs text-blue-700 font-medium">
+                      {entregasFiltradas.length} {entregasFiltradas.length === 1 ? 'despacho registrado' : 'despachos registrados'}
+                    </span>
+                  </div>
+                  <div className="sm:text-right">
+                    <span className="text-sm sm:text-base font-extrabold text-blue-950 block">
+                      {totalEntregasUnidades.toLocaleString('en-US')} unidades entregadas
+                    </span>
+                    <span className="text-xs font-bold text-blue-800">
+                      Monto total: {totalEntregasMonto.toLocaleString('en-US')} cup
+                    </span>
+                  </div>
                 </div>
-                <div className="sm:text-right">
-                  <span className="text-sm sm:text-base font-extrabold text-blue-950 block">
-                    {totalEntregasUnidades.toLocaleString('en-US')} unidades entregadas
-                  </span>
-                  <span className="text-xs font-bold text-blue-800">
-                    Monto total: {totalEntregasMonto.toLocaleString('en-US')} cup
-                  </span>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-blue-200/70">
+                  <Popover open={datePopoverOpen} onOpenChange={setDatePopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className={`h-7 text-xs gap-1.5 border-blue-300 bg-white/90 hover:bg-white text-blue-900 ${
+                          entregasDateFilter ? 'font-semibold ring-1 ring-blue-300' : 'font-medium'
+                        }`}
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>
+                          {entregasDateFilter
+                            ? format(entregasDateFilter, "d 'de' MMM yyyy", { locale: es })
+                            : 'Seleccionar día'}
+                        </span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0 pointer-events-auto z-[60]" align="start">
+                      <CalendarPicker
+                        mode="single"
+                        selected={entregasDateFilter}
+                        onSelect={(date) => {
+                          setEntregasDateFilter(date);
+                          setDatePopoverOpen(false);
+                        }}
+                        locale={es}
+                        initialFocus
+                      />
+                    </PopoverContent>
+                  </Popover>
+
+                  {entregasDateFilter && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEntregasDateFilter(undefined)}
+                      className="h-7 px-2 text-xs text-blue-700 hover:text-blue-950 hover:bg-blue-100/80 gap-1"
+                      title="Quitar filtro de día"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Todos los días</span>
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -775,19 +844,19 @@ export default function ModeradoresSection() {
           </div>
 
           {/* LISTA SCROLLABLE DE LOGS (CON MIN-H-0 PARA QUE EL SCROLL NO EMPUJE O TAPE LOS FILTROS) */}
-          <div className="flex-1 overflow-y-auto min-h-0 pr-1 sm:pr-2 py-3 sm:py-4 space-y-4 sm:space-y-6">
+          <div className="flex-1 overflow-y-auto min-h-0 min-w-0 pr-0.5 sm:pr-2 py-3 sm:py-4 space-y-4 sm:space-y-6">
             {loadingLogs ? (
               <div className="flex justify-center py-12">
                 <Loader2 className="w-8 h-8 animate-spin text-orange-600" />
               </div>
             ) : Object.keys(groupedLogs).length > 0 ? (
               Object.keys(groupedLogs).map(dateStr => (
-                <div key={dateStr} className="space-y-3">
+                <div key={dateStr} className="space-y-2.5 sm:space-y-3">
                   <h4 className="font-bold text-orange-800 text-xs sm:text-sm flex items-center gap-1.5 bg-orange-50/70 p-2 rounded border border-orange-100">
                     <Calendar className="w-4 h-4 shrink-0" />
-                    <span>{dateStr}</span>
+                    <span className="truncate">{dateStr}</span>
                   </h4>
-                  <div className="relative pl-5 sm:pl-6 ml-2 sm:ml-3 border-l-2 border-orange-100 space-y-3 sm:space-y-4">
+                  <div className="relative pl-4 sm:pl-6 ml-1.5 sm:ml-3 border-l-2 border-orange-100 space-y-3 sm:space-y-4">
                     {groupedLogs[dateStr].map(log => {
                       const logTime = new Date(log.fecha).toLocaleTimeString('es-ES', {
                         hour: '2-digit',
@@ -796,11 +865,11 @@ export default function ModeradoresSection() {
                       const badge = getActionBadge(log.accion);
 
                       return (
-                        <div key={log.id} className="relative">
+                        <div key={log.id} className="relative min-w-0">
                           {/* Dot on the timeline */}
-                          <div className="absolute -left-[27px] sm:-left-[31px] top-1.5 w-2.5 h-2.5 rounded-full bg-orange-400 border border-white"></div>
+                          <div className="absolute -left-[22px] sm:-left-[30px] top-1.5 w-2.5 h-2.5 rounded-full bg-orange-400 border border-white"></div>
                           
-                          <div className="bg-white p-3 sm:p-3.5 rounded-md border border-gray-150 shadow-xs space-y-2">
+                          <div className="bg-white p-2.5 sm:p-3.5 rounded-md border border-gray-150 shadow-xs space-y-2 min-w-0 break-words">
                             <div className="flex justify-between items-center gap-2">
                               <span className={`inline-block border text-[10px] uppercase tracking-wider font-bold px-2 py-0.5 rounded-full ${badge.classes}`}>
                                 {badge.label}
@@ -948,23 +1017,39 @@ export default function ModeradoresSection() {
                 <p className="font-medium text-sm text-gray-700">
                   {bitacoraFilter === 'todos'
                     ? 'No hay acciones registradas en la bitácora'
-                    : `No hay registros en la categoría "${filterOptions.find(o => o.id === bitacoraFilter)?.label || bitacoraFilter}"`}
+                    : bitacoraFilter === 'entregas' && entregasDateFilter
+                      ? `No hay entregas registradas el ${format(entregasDateFilter, "d 'de' MMMM 'de' yyyy", { locale: es })}`
+                      : `No hay registros en la categoría "${filterOptions.find(o => o.id === bitacoraFilter)?.label || bitacoraFilter}"`}
                 </p>
                 <p className="text-xs text-gray-400 mt-1">
                   {bitacoraFilter === 'todos'
                     ? 'Las operaciones que realice el moderador se verán reflejadas aquí por día'
-                    : 'Prueba seleccionando otro filtro para ver más actividad'}
+                    : bitacoraFilter === 'entregas' && entregasDateFilter
+                      ? 'Prueba seleccionando otro día o quitando el filtro de fecha'
+                      : 'Prueba seleccionando otro filtro para ver más actividad'}
                 </p>
-                {bitacoraFilter !== 'todos' && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setBitacoraFilter('todos')}
-                    className="mt-3 text-xs border-orange-200 text-orange-700 hover:bg-orange-50"
-                  >
-                    Ver todas las acciones ({logs.length})
-                  </Button>
-                )}
+                <div className="flex flex-wrap justify-center gap-2 mt-3">
+                  {bitacoraFilter === 'entregas' && entregasDateFilter && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEntregasDateFilter(undefined)}
+                      className="text-xs border-blue-200 text-blue-700 hover:bg-blue-50"
+                    >
+                      Ver todas las entregas ({filterCounts.entregas})
+                    </Button>
+                  )}
+                  {bitacoraFilter !== 'todos' && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setBitacoraFilter('todos')}
+                      className="text-xs border-orange-200 text-orange-700 hover:bg-orange-50"
+                    >
+                      Ver todas las acciones ({logs.length})
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -979,15 +1064,15 @@ export default function ModeradoresSection() {
 
       {/* INVENTARIOS LIST DIALOG */}
       <Dialog open={showInventariosDialog} onOpenChange={setShowInventariosDialog}>
-        <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-emerald-950 flex items-center gap-2">
-              <ClipboardCheck className="w-6 h-6 text-emerald-600" />
-              Inventarios Físicos: {selectedModerador?.nombre}
+        <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[90vh] sm:max-h-[85vh] flex flex-col p-4 sm:p-6 overflow-hidden rounded-xl">
+          <DialogHeader className="shrink-0 pr-6 sm:pr-0">
+            <DialogTitle className="text-lg sm:text-xl font-bold text-emerald-950 flex items-center gap-2 min-w-0">
+              <ClipboardCheck className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-600 shrink-0" />
+              <span className="truncate">Inventarios Físicos: {selectedModerador?.nombre}</span>
             </DialogTitle>
           </DialogHeader>
 
-          <div className="flex-1 overflow-y-auto pr-2 py-4 space-y-4">
+          <div className="flex-1 overflow-y-auto min-h-0 pr-1 sm:pr-2 py-3 sm:py-4 space-y-3 sm:space-y-4">
             {loadingInventarios ? (
               <div className="flex justify-center py-12">
                 <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
@@ -1007,38 +1092,38 @@ export default function ModeradoresSection() {
                   return (
                     <div
                       key={inv.id}
-                      className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm hover:border-emerald-300 transition-all flex flex-col md:flex-row justify-between items-start md:items-center gap-4"
+                      className="bg-white p-3.5 sm:p-4 rounded-lg border border-gray-200 shadow-sm hover:border-emerald-300 transition-all flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 sm:gap-4"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-gray-800 text-base">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-gray-800 text-sm sm:text-base break-words">
                             📍 {inv.punto_venta_nombre}
                           </span>
-                          <span className="text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full font-medium">
+                          <span className="text-[11px] sm:text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full font-medium shrink-0">
                             {fecha}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 text-xs text-gray-600 mt-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
                           <span>📦 Total auditados: <strong className="text-gray-800">{inv.total_items_auditados}</strong></span>
-                          <span className="text-gray-300">|</span>
+                          <span className="hidden sm:inline text-gray-300">|</span>
                           <span className={`inline-flex items-center gap-1 font-semibold ${hasDiscrepancies ? 'text-amber-600' : 'text-emerald-600'}`}>
                             {hasDiscrepancies ? <AlertTriangle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                             {inv.total_discrepancias} {inv.total_discrepancias === 1 ? 'diferencia' : 'diferencias'}
                           </span>
                         </div>
                         {inv.observaciones ? (
-                          <p className="text-xs text-gray-500 italic mt-1 bg-gray-50 p-1.5 rounded">
+                          <p className="text-xs text-gray-500 italic mt-1 bg-gray-50 p-1.5 rounded break-words">
                             &quot;{inv.observaciones}&quot;
                           </p>
                         ) : null}
                       </div>
 
-                      <div className="flex items-center gap-2 self-end md:self-auto">
+                      <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => handleVerDetalleInventario(inv.id)}
-                          className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 flex items-center gap-1.5"
+                          className="border-emerald-200 text-emerald-700 hover:bg-emerald-50 flex items-center justify-center gap-1.5 w-full sm:w-auto"
                         >
                           <Eye className="w-4 h-4" /> Ver Detalle
                         </Button>
@@ -1056,8 +1141,8 @@ export default function ModeradoresSection() {
             )}
           </div>
 
-          <DialogFooter className="border-t pt-4">
-            <Button onClick={() => setShowInventariosDialog(false)}>
+          <DialogFooter className="shrink-0 border-t pt-3 sm:pt-4">
+            <Button onClick={() => setShowInventariosDialog(false)} className="w-full sm:w-auto">
               Cerrar
             </Button>
           </DialogFooter>
@@ -1066,17 +1151,19 @@ export default function ModeradoresSection() {
 
       {/* INVENTARIO DETALLE DIALOG (RESPONSIVE MOBILE FIRST) */}
       <Dialog open={showInventarioDetalleDialog} onOpenChange={setShowInventarioDetalleDialog}>
-        <DialogContent className="w-[95vw] sm:max-w-4xl max-h-[92vh] flex flex-col p-4 sm:p-6 overflow-hidden">
-          <DialogHeader className="space-y-2 pb-2 border-b">
+        <DialogContent className="w-[95vw] sm:max-w-4xl max-h-[92vh] flex flex-col p-4 sm:p-6 overflow-hidden rounded-xl">
+          <DialogHeader className="shrink-0 space-y-2 pb-2 border-b">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pr-6 sm:pr-0">
-              <div>
-                <DialogTitle className="text-lg sm:text-xl font-bold text-gray-900 flex items-center gap-2">
+              <div className="min-w-0">
+                <DialogTitle className="text-base sm:text-xl font-bold text-gray-900 flex items-center gap-2 min-w-0">
                   <FileSpreadsheet className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-600 shrink-0" />
-                  <span>Auditoría: {selectedInventarioDetalle?.punto_venta_nombre}</span>
+                  <span className="truncate">Auditoría: {selectedInventarioDetalle?.punto_venta_nombre}</span>
                 </DialogTitle>
                 <p className="text-xs text-gray-500 mt-1">
                   📅 {selectedInventarioDetalle && new Date(selectedInventarioDetalle.fecha).toLocaleString('es-ES')} 
-                  <span className="hidden sm:inline"> | 👤 Moderador: {selectedInventarioDetalle?.moderador_nombre || selectedModerador?.nombre}</span>
+                  <span className="block sm:inline mt-0.5 sm:mt-0">
+                    <span className="hidden sm:inline"> | </span>👤 Moderador: {selectedInventarioDetalle?.moderador_nombre || selectedModerador?.nombre}
+                  </span>
                 </p>
               </div>
               {selectedInventarioDetalle && (
