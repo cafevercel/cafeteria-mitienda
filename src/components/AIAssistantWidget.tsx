@@ -188,7 +188,215 @@ export default function AIAssistantWidget() {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      // Paso 1: Generar y ejecutar SQL en /api/ai/sql (presupuesto de 60s propio)
+      const isComplexPrompt =
+        textToSend.length >= 380 ||
+        ((textToSend.match(/(?:^|\n)\s*\d+[\.\)]\s+/g)?.length ?? 0) >= 2);
+
+      let plannedSubQueries: Array<{ titulo: string; pregunta: string }> = [];
+      let planFallbackNotice: string | undefined;
+
+      // Paso 0 (solo prompts complejos): dividir con el modelo gratuito
+      if (isComplexPrompt) {
+        setLoadingStatus('Dividiendo consulta compleja...');
+        try {
+          const planResp = await fetch('/api/ai/plan', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ mensaje: textToSend }),
+          });
+          if (planResp.ok) {
+            const planData = await planResp.json().catch(() => null);
+            if (Array.isArray(planData?.subQueries) && planData.subQueries.length > 1) {
+              plannedSubQueries = planData.subQueries;
+              if (planData.fallbackNotice) {
+                planFallbackNotice = planData.fallbackNotice;
+              }
+            }
+          }
+        } catch {
+          // Si falla el planificador, continúa con consulta única
+        }
+      }
+
+      if (plannedSubQueries.length > 1) {
+        setLoadingStatus(`Ejecutando ${plannedSubQueries.length} sub-consultas SQL en paralelo...`);
+        const subResponses = await Promise.all(
+          plannedSubQueries.map(async (sq) => {
+            try {
+              const resp = await fetch('/api/ai/sql', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  mensaje: sq.pregunta,
+                  modelo: selectedModel,
+                  historial,
+                }),
+              });
+              const data = await resp.json().catch(() => null);
+              return { titulo: sq.titulo, ok: resp.ok, data };
+            } catch (err: any) {
+              return { titulo: sq.titulo, ok: false, data: { error: err?.message } };
+            }
+          })
+        );
+
+        const validDatasets = subResponses
+          .filter((r) => r.ok && r.data?.type === 'data' && r.data?.sqlEjecutado)
+          .map((r) => ({
+            titulo: r.titulo,
+            sqlEjecutado: r.data.sqlEjecutado as string,
+            filas: r.data.filas || [],
+            totalFilas: r.data.totalFilas,
+          }));
+
+        if (validDatasets.length === 0) {
+          const firstErr =
+            subResponses.find((r) => r.data?.respuesta || r.data?.error)?.data;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `asst_err_${Date.now()}`,
+              sender: 'assistant',
+              text:
+                firstErr?.respuesta ||
+                firstErr?.error ||
+                'No se pudieron ejecutar las sub-consultas SQL en la base de datos.',
+              sql: firstErr?.sqlEjecutado,
+              error: firstErr?.error || 'Error en sub-consultas SQL',
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            },
+          ]);
+          return;
+        }
+
+        const anyFallbackNotice =
+          planFallbackNotice ||
+          subResponses.find((r) => r.data?.fallbackNotice)?.data?.fallbackNotice;
+        const fallbackPrefix = anyFallbackNotice ? `${anyFallbackNotice}\n\n` : '';
+        const combinedSql = validDatasets
+          .map((d, idx) => `-- [${idx + 1}] ${d.titulo}\n${d.sqlEjecutado}`)
+          .join('\n\n');
+        const totalSqlMs = subResponses.reduce(
+          (acc, r) => Math.max(acc, r.data?.tiempoMs || 0),
+          0
+        );
+        const firstProv = subResponses.find((r) => r.data?.proveedor)?.data?.proveedor;
+
+        setLoadingStatus('Consolidando resultados y redactando análisis...');
+        const assistantMsgId = `asst_${Date.now()}`;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            sender: 'assistant',
+            text: fallbackPrefix,
+            sql: combinedSql,
+            proveedor: firstProv,
+            modeloUsado: firstProv === 'Gemini' ? 'Google Gemini' : currentModelMeta.nombre,
+            tiempoMs: totalSqlMs,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
+
+        const interpretResponse = await fetch('/api/ai/interpret', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            pregunta: textToSend,
+            datasets: validDatasets,
+            modelo: selectedModel,
+            preferirGemini: Boolean(anyFallbackNotice),
+          }),
+        });
+
+        if (!interpretResponse.ok || !interpretResponse.body) {
+          const errPayload = await interpretResponse.json().catch(() => ({}));
+          const errMsg = errPayload?.error || `Error al interpretar (HTTP ${interpretResponse.status})`;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, text: m.text ? `${m.text}${errMsg}` : errMsg, error: errMsg }
+                : m
+            )
+          );
+          return;
+        }
+
+        const reader = interpretResponse.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          sseBuffer += decoder.decode(value, { stream: true });
+          const events = sseBuffer.split('\n\n');
+          sseBuffer = events.pop() || '';
+
+          for (const evt of events) {
+            const dataLine = evt.split('\n').find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            try {
+              const payload = JSON.parse(dataLine.slice(5).trim());
+              if (payload.type === 'meta') {
+                setMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== assistantMsgId) return m;
+                    const needsNotice =
+                      payload.fallbackNotice && !m.text.includes(payload.fallbackNotice);
+                    return {
+                      ...m,
+                      proveedor: payload.proveedor || m.proveedor,
+                      modeloUsado:
+                        payload.proveedor === 'Gemini' ? 'Google Gemini' : currentModelMeta.nombre,
+                      text: needsNotice ? `${payload.fallbackNotice}\n\n${m.text}` : m.text,
+                    };
+                  })
+                );
+              } else if (payload.type === 'delta' && typeof payload.text === 'string') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId ? { ...m, text: m.text + payload.text } : m
+                  )
+                );
+              } else if (payload.type === 'done') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          tiempoMs: totalSqlMs + (payload.tiempoMs || 0),
+                          text: m.text.trim() ? m.text : 'No se obtuvo respuesta del servicio de datos.',
+                        }
+                      : m
+                  )
+                );
+              } else if (payload.type === 'error') {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          error: payload.error,
+                          text: m.text.trim()
+                            ? `${m.text}\n\n${payload.error}`
+                            : payload.error || 'Error al redactar el análisis.',
+                        }
+                      : m
+                  )
+                );
+              }
+            } catch {
+              // Ignorar fragmentos JSON incompletos
+            }
+          }
+        }
+        return;
+      }
+
+      // Paso 1 (consulta simple): Generar y ejecutar SQL en /api/ai/sql (presupuesto de 60s propio)
+      setLoadingStatus('Consultando base de datos...');
       const sqlResponse = await fetch('/api/ai/sql', {
         method: 'POST',
         headers,

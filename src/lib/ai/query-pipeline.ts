@@ -384,21 +384,52 @@ export type SqlStageResult =
       tiempoMs: number;
     };
 
-export function buildInterpretationMessages(params: {
-  userQuestion: string;
+export interface InterpretationDataset {
+  titulo: string;
   sqlEjecutado: string;
   filas: any[];
   totalFilas?: number;
+}
+
+export function buildInterpretationMessages(params: {
+  userQuestion: string;
+  sqlEjecutado?: string;
+  filas?: any[];
+  totalFilas?: number;
+  datasets?: InterpretationDataset[];
 }): ChatCompletionMessage[] {
-  const { userQuestion, sqlEjecutado, filas, totalFilas } = params;
+  const { userQuestion, sqlEjecutado = '', filas = [], totalFilas, datasets } = params;
   const { fechaHoy, diaSemana } = getLocalDateContext(new Date());
 
-  const rowsForPrompt = filas.slice(0, 60);
-  const totalCount = typeof totalFilas === 'number' ? totalFilas : filas.length;
-  const truncationNote =
-    totalCount > rowsForPrompt.length
-      ? `\n(Nota: se muestran las primeras ${rowsForPrompt.length} de ${totalCount} filas totales devueltas).`
-      : '';
+  let dataSection = '';
+  if (Array.isArray(datasets) && datasets.length > 0) {
+    dataSection = datasets
+      .map((ds, idx) => {
+        const dsRows = Array.isArray(ds.filas) ? ds.filas.slice(0, 45) : [];
+        const dsTotal = typeof ds.totalFilas === 'number' ? ds.totalFilas : (ds.filas?.length ?? 0);
+        const note =
+          dsTotal > dsRows.length
+            ? ` (mostrando ${dsRows.length} de ${dsTotal})`
+            : '';
+        return `--- BLOQUE ${idx + 1}: ${ds.titulo} ---
+SQL: ${ds.sqlEjecutado}
+DATOS (${dsTotal} registros${note}):
+${JSON.stringify(dsRows)}`;
+      })
+      .join('\n\n');
+  } else {
+    const rowsForPrompt = filas.slice(0, 60);
+    const totalCount = typeof totalFilas === 'number' ? totalFilas : filas.length;
+    const truncationNote =
+      totalCount > rowsForPrompt.length
+        ? `\n(Nota: se muestran las primeras ${rowsForPrompt.length} de ${totalCount} filas totales devueltas).`
+        : '';
+    dataSection = `CONSULTA SQL EJECUTADA (ya resuelta sobre las columnas reales de PostgreSQL):
+${sqlEjecutado}
+
+DATOS REALES OBTENIDOS (${totalCount} registros):${truncationNote}
+${JSON.stringify(rowsForPrompt)}`;
+  }
 
   const promptInterpretacion = `
 Eres el Asistente Financiero y de Negocios de "Mi Tienda / Cafetería".
@@ -407,14 +438,10 @@ Fecha de hoy: ${fechaHoy} (${diaSemana}).
 PREGUNTA ORIGINAL DEL USUARIO:
 "${userQuestion}"
 
-CONSULTA SQL EJECUTADA (ya resuelta sobre las columnas reales de PostgreSQL):
-${sqlEjecutado}
-
-DATOS REALES OBTENIDOS (${totalCount} registros):${truncationNote}
-${JSON.stringify(rowsForPrompt)}
+${dataSection}
 
 INSTRUCCIÓN DE REDACCIÓN:
-- Responde directamente con un tono ejecutivo, sobrio, formal y analítico.
+- Responde directamente con un tono ejecutivo, sobrio, formal y analítico, integrando todos los bloques de datos en un único informe coherente.
 - ESTRICTAMENTE PROHIBIDO EL USO DE EMOJIS o íconos decorativos en todo el texto.
 - Si el usuario escribió nombres con errores ortográficos, abreviaturas o utilizó nombres de columnas que no existen literalmente (como stock_disponible, sucursal, costo, categoria, descripcion, etc.), interpreta y responde con naturalidad sobre las equivalencias reales consultadas (y si aporta claridad, indica brevemente cómo se homologó el término).
 - Si hay cifras de dinero, usa formato de moneda estándar (ej. $1,250.00).
@@ -544,7 +571,19 @@ No incluyas texto ni explicaciones fuera del JSON.
     }
 
     try {
-      const queryResult = await query(sqlFinal);
+      const dbTimeoutMs = Math.max(3000, Math.min(12000, getRemainingMs()));
+      let dbTimer: ReturnType<typeof setTimeout> | undefined;
+      const queryResult = await Promise.race([
+        query(sqlFinal),
+        new Promise<never>((_, reject) => {
+          dbTimer = setTimeout(
+            () => reject(new Error(`La consulta SQL excedió ${Math.round(dbTimeoutMs / 1000)}s en PostgreSQL.`)),
+            dbTimeoutMs
+          );
+        }),
+      ]).finally(() => {
+        if (dbTimer) clearTimeout(dbTimer);
+      });
       dbRows = queryResult.rows || [];
       lastDbError = null;
 

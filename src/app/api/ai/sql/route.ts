@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
     const resolvedOpenRouterModel =
       typeof modelo === 'string' && validModelIds.has(modelo) ? modelo : DEFAULT_MODEL;
 
-    const requestDeadline = Date.now() + 52000;
+    const requestDeadline = Date.now() + 45000;
     let stageResult: SqlStageResult | undefined;
     let proveedor: 'OpenRouter' | 'Gemini' = 'OpenRouter';
     let fallbackNotice: string | undefined;
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     if (process.env.OPENROUTER_API_KEY) {
       let openRouterFailed = false;
       const openRouterDeadline = process.env.GEMINI_API_KEY
-        ? Math.min(requestDeadline - 18000, Date.now() + 26000)
+        ? Math.min(requestDeadline - 20000, Date.now() + 18000)
         : requestDeadline;
 
       try {

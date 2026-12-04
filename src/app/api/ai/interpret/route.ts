@@ -17,11 +17,14 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json().catch(() => ({}));
-    const { pregunta, sqlEjecutado, filas, totalFilas, modelo, preferirGemini } = body;
+    const { pregunta, sqlEjecutado, filas, totalFilas, datasets, modelo, preferirGemini } = body;
 
-    if (!pregunta || typeof pregunta !== 'string' || !sqlEjecutado || typeof sqlEjecutado !== 'string') {
+    const hasDatasets = Array.isArray(datasets) && datasets.length > 0;
+    const hasSingleSql = typeof sqlEjecutado === 'string' && sqlEjecutado.trim().length > 0;
+
+    if (!pregunta || typeof pregunta !== 'string' || (!hasDatasets && !hasSingleSql)) {
       return NextResponse.json(
-        { error: 'Se requieren "pregunta" y "sqlEjecutado" para interpretar los resultados.' },
+        { error: 'Se requieren "pregunta" y "sqlEjecutado" o "datasets" para interpretar los resultados.' },
         { status: 400 }
       );
     }
@@ -29,9 +32,10 @@ export async function POST(request: NextRequest) {
     const safeRows = Array.isArray(filas) ? filas : [];
     const messages = buildInterpretationMessages({
       userQuestion: pregunta,
-      sqlEjecutado,
+      sqlEjecutado: hasSingleSql ? sqlEjecutado : undefined,
       filas: safeRows,
       totalFilas: typeof totalFilas === 'number' ? totalFilas : safeRows.length,
+      datasets: hasDatasets ? datasets : undefined,
     });
 
     const validModelIds = new Set(AVAILABLE_MODELS.map((m) => m.id));

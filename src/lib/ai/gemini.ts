@@ -42,6 +42,56 @@ function formatGeminiError(err: any): Error {
   return new Error(err?.message || 'Error al comunicarse con Google Gemini.');
 }
 
+export async function callGemini(
+  messages: ChatCompletionMessage[],
+  temperature: number = 0.1,
+  timeoutMs: number = 18000
+): Promise<string> {
+  const genAI = getGenAI();
+  if (!genAI) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+
+  const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
+  const contents = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+      parts: [{ text: m.content }],
+    }));
+
+  const model = genAI.getGenerativeModel({
+    model: GEMINI_MODEL,
+    ...(systemMsg ? { systemInstruction: systemMsg } : {}),
+    generationConfig: { temperature },
+  });
+
+  const effectiveTimeout = Math.max(3000, Math.min(timeoutMs, 25000));
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const result = await Promise.race([
+      model.generateContent({ contents }),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Google Gemini tardó demasiado en responder (>${Math.round(effectiveTimeout / 1000)}s).`
+              )
+            ),
+          effectiveTimeout
+        );
+      }),
+    ]);
+    return result.response.text();
+  } catch (err: any) {
+    throw formatGeminiError(err);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
 export async function executeSqlStageGemini(
   userQuestion: string,
   history: ChatCompletionMessage[] = [],

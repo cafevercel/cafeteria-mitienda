@@ -11,7 +11,7 @@ import {
 export { AVAILABLE_MODELS, DEFAULT_MODEL };
 export type { ModelOption };
 
-async function callOpenRouter(
+export async function callOpenRouter(
   messages: ChatCompletionMessage[],
   model: string = DEFAULT_MODEL,
   temperature: number = 0.1,

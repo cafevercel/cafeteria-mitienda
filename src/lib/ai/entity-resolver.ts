@@ -175,6 +175,10 @@ export function stringSimilarity(a: string, b: string): number {
   if (!a || !b) return 0;
   if (a === b) return 1;
   const maxLen = Math.max(a.length, b.length);
+  // Poda matemática: si la diferencia de longitud supera el 30%, la similitud es < 0.70
+  if (Math.abs(a.length - b.length) / maxLen > 0.30) {
+    return 0;
+  }
   return 1 - damerauLevenshtein(a, b) / maxLen;
 }
 
@@ -346,7 +350,18 @@ function buildNgrams(
   return result;
 }
 
+let lastEntityResolution: { key: string; at: number; result: EntityResolutionResult } | null = null;
+
 export async function resolveQueryEntities(userQuestion: string): Promise<EntityResolutionResult> {
+  const cacheKey = userQuestion.trim();
+  if (
+    lastEntityResolution &&
+    lastEntityResolution.key === cacheKey &&
+    Date.now() - lastEntityResolution.at < 30000
+  ) {
+    return lastEntityResolution.result;
+  }
+
   const catalog = await getCatalogSnapshot();
   const normQuestion = normalizeText(userQuestion);
   if (!normQuestion) {
@@ -354,7 +369,13 @@ export async function resolveQueryEntities(userQuestion: string): Promise<Entity
   }
 
   const allTokens = normQuestion.split(' ').filter(Boolean);
-  const branchNgrams = buildNgrams(allTokens, 3);
+  const rawBranchNgrams = buildNgrams(allTokens, 3);
+  const seenBranchNg = new Set<string>();
+  const branchNgrams = rawBranchNgrams.filter((ng) => {
+    if (seenBranchNg.has(ng.text)) return false;
+    seenBranchNg.add(ng.text);
+    return true;
+  });
 
   // 1. Resolver sucursales / puntos de venta
   const branchMap = new Map<number, ResolvedBranchMatch & { start: number; end: number }>();
@@ -466,6 +487,7 @@ export async function resolveQueryEntities(userQuestion: string): Promise<Entity
     if (!uniqueTextSeen.has(ng.text)) {
       uniqueTextSeen.add(ng.text);
       uniqueMeaningfulNgrams.push(ng);
+      if (uniqueMeaningfulNgrams.length >= 120) break;
     }
   }
 
@@ -660,12 +682,14 @@ export async function resolveQueryEntities(userQuestion: string): Promise<Entity
       ? `\nENTIDADES DETECTADAS EN LA BASE DE DATOS PARA ESTA CONSULTA:\n${lines.join('\n')}\nNOTA: Usa estas coincidencias exactas para evitar errores por faltas de ortografía, tildes o espacios finales. Si la pregunta solicita un análisis general de todos los productos de una sucursal/tienda sin restringir a un artículo puntual, NO filtres solo por un producto.\n`
       : '';
 
-  return {
+  const finalResult: EntityResolutionResult = {
     branches,
     sections,
     products: productMatches,
     formattedHint,
   };
+  lastEntityResolution = { key: cacheKey, at: Date.now(), result: finalResult };
+  return finalResult;
 }
 
 /**
