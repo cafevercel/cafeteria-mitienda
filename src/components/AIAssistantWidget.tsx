@@ -78,6 +78,7 @@ export default function AIAssistantWidget() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState('Consultando base de datos...');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedSqlIds, setExpandedSqlIds] = useState<Record<string, boolean>>({});
   const [activeProvider, setActiveProvider] = useState<'OpenRouter' | 'Gemini' | null>(null);
@@ -170,6 +171,7 @@ export default function AIAssistantWidget() {
     setMessages((prev) => [...prev, userMsg]);
     if (!customText) setInputMessage('');
     setLoading(true);
+    setLoadingStatus('Consultando base de datos...');
 
     const historial = messages
       .filter((m) => !m.error && m.text.trim().length > 0)
@@ -186,7 +188,8 @@ export default function AIAssistantWidget() {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch('/api/ai/chat', {
+      // Paso 1: Generar y ejecutar SQL en /api/ai/sql (presupuesto de 60s propio)
+      const sqlResponse = await fetch('/api/ai/sql', {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -196,73 +199,207 @@ export default function AIAssistantWidget() {
         }),
       });
 
-      const rawText = await response.text();
-      let data: any = null;
+      const rawSqlText = await sqlResponse.text();
+      let sqlData: any = null;
       let jsonParseError: string | null = null;
 
-      if (rawText.trim()) {
+      if (rawSqlText.trim()) {
         try {
-          data = JSON.parse(rawText);
+          sqlData = JSON.parse(rawSqlText);
         } catch (parseErr: any) {
           jsonParseError = parseErr?.message || 'Respuesta no es JSON válido';
         }
       }
 
-      if (!response.ok) {
-        const isTimeout = response.status === 504 || response.status === 408;
+      if (!sqlResponse.ok) {
+        const isTimeout = sqlResponse.status === 504 || sqlResponse.status === 408;
         const serverMessage =
-          data?.respuesta ||
-          data?.error ||
+          sqlData?.respuesta ||
+          sqlData?.error ||
           (isTimeout
-            ? 'La consulta excedió el tiempo límite del servidor (504 Timeout). Intenta hacer una pregunta más específica o seleccionar otro modelo.'
-            : `El servidor devolvió un error (HTTP ${response.status}${response.statusText ? `: ${response.statusText}` : ''}). Por favor, intenta de nuevo.`);
+            ? 'La consulta SQL excedió el tiempo límite del servidor (504 Timeout). Intenta hacer una pregunta más específica.'
+            : `El servidor devolvió un error (HTTP ${sqlResponse.status}${sqlResponse.statusText ? `: ${sqlResponse.statusText}` : ''}). Por favor, intenta de nuevo.`);
 
-        const errorMsg: ChatMessage = {
-          id: `asst_err_${Date.now()}`,
-          sender: 'assistant',
-          text: serverMessage,
-          sql: data?.sqlEjecutado,
-          proveedor: data?.proveedor,
-          modeloUsado: data?.proveedor
-            ? data.proveedor === 'Gemini'
-              ? 'Google Gemini'
-              : currentModelMeta.nombre
-            : undefined,
-          tiempoMs: data?.tiempoMs,
-          error: data?.error || jsonParseError || `HTTP ${response.status}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        };
-
-        setMessages((prev) => [...prev, errorMsg]);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `asst_err_${Date.now()}`,
+            sender: 'assistant',
+            text: serverMessage,
+            sql: sqlData?.sqlEjecutado,
+            proveedor: sqlData?.proveedor,
+            modeloUsado: sqlData?.proveedor
+              ? sqlData.proveedor === 'Gemini'
+                ? 'Google Gemini'
+                : currentModelMeta.nombre
+              : undefined,
+            tiempoMs: sqlData?.tiempoMs,
+            error: sqlData?.error || jsonParseError || `HTTP ${sqlResponse.status}`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
         return;
       }
 
-      if (!data || typeof data !== 'object') {
-        const invalidFormatMsg: ChatMessage = {
-          id: `asst_err_${Date.now()}`,
-          sender: 'assistant',
-          text: 'El servidor devolvió una respuesta inesperada (no es JSON válido). Por favor, intenta nuevamente.',
-          error: jsonParseError || 'Respuesta vacía o inválida del servidor',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        };
-
-        setMessages((prev) => [...prev, invalidFormatMsg]);
+      if (!sqlData || typeof sqlData !== 'object') {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `asst_err_${Date.now()}`,
+            sender: 'assistant',
+            text: 'El servidor devolvió una respuesta inesperada (no es JSON válido). Por favor, intenta nuevamente.',
+            error: jsonParseError || 'Respuesta vacía o inválida del servidor',
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
         return;
       }
 
-      const assistantMsg: ChatMessage = {
-        id: `asst_${Date.now()}`,
-        sender: 'assistant',
-        text: data.respuesta || 'No se obtuvo respuesta del servicio de datos.',
-        sql: data.sqlEjecutado,
-        proveedor: data.proveedor,
-        modeloUsado: data.proveedor === 'Gemini' ? 'Google Gemini' : currentModelMeta.nombre,
-        tiempoMs: data.tiempoMs,
-        error: data.error,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
+      const fallbackPrefix = sqlData.fallbackNotice ? `${sqlData.fallbackNotice}\n\n` : '';
 
-      setMessages((prev) => [...prev, assistantMsg]);
+      if (sqlData.type === 'direct' || sqlData.type === 'error' || !sqlData.sqlEjecutado) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `asst_${Date.now()}`,
+            sender: 'assistant',
+            text: `${fallbackPrefix}${sqlData.respuesta || 'No se obtuvo respuesta del servicio de datos.'}`,
+            sql: sqlData.sqlEjecutado,
+            proveedor: sqlData.proveedor,
+            modeloUsado: sqlData.proveedor === 'Gemini' ? 'Google Gemini' : currentModelMeta.nombre,
+            tiempoMs: sqlData.tiempoMs,
+            error: sqlData.error,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ]);
+        return;
+      }
+
+      // Paso 2: Streaming de la interpretación en /api/ai/interpret (otro presupuesto de 60s propio)
+      setLoadingStatus('Redactando análisis...');
+      const assistantMsgId = `asst_${Date.now()}`;
+      const initialTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: assistantMsgId,
+          sender: 'assistant',
+          text: fallbackPrefix,
+          sql: sqlData.sqlEjecutado,
+          proveedor: sqlData.proveedor,
+          modeloUsado: sqlData.proveedor === 'Gemini' ? 'Google Gemini' : currentModelMeta.nombre,
+          tiempoMs: sqlData.tiempoMs,
+          timestamp: initialTimestamp,
+        },
+      ]);
+
+      const interpretResponse = await fetch('/api/ai/interpret', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          pregunta: textToSend,
+          sqlEjecutado: sqlData.sqlEjecutado,
+          filas: sqlData.filas || [],
+          totalFilas: sqlData.totalFilas,
+          modelo: selectedModel,
+          preferirGemini: Boolean(sqlData.fallbackNotice),
+        }),
+      });
+
+      if (!interpretResponse.ok || !interpretResponse.body) {
+        const errPayload = await interpretResponse.json().catch(() => ({}));
+        const errMsg = errPayload?.error || `Error al interpretar (HTTP ${interpretResponse.status})`;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  text: m.text ? `${m.text}${errMsg}` : errMsg,
+                  error: errMsg,
+                }
+              : m
+          )
+        );
+        return;
+      }
+
+      const reader = interpretResponse.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        sseBuffer += decoder.decode(value, { stream: true });
+        const events = sseBuffer.split('\n\n');
+        sseBuffer = events.pop() || '';
+
+        for (const evt of events) {
+          const dataLine = evt
+            .split('\n')
+            .find((l) => l.startsWith('data:'));
+          if (!dataLine) continue;
+
+          try {
+            const payload = JSON.parse(dataLine.slice(5).trim());
+
+            if (payload.type === 'meta') {
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== assistantMsgId) return m;
+                  const needsNotice =
+                    payload.fallbackNotice && !m.text.includes(payload.fallbackNotice);
+                  return {
+                    ...m,
+                    proveedor: payload.proveedor || m.proveedor,
+                    modeloUsado:
+                      payload.proveedor === 'Gemini'
+                        ? 'Google Gemini'
+                        : currentModelMeta.nombre,
+                    text: needsNotice ? `${payload.fallbackNotice}\n\n${m.text}` : m.text,
+                  };
+                })
+              );
+            } else if (payload.type === 'delta' && typeof payload.text === 'string') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId ? { ...m, text: m.text + payload.text } : m
+                )
+              );
+            } else if (payload.type === 'done') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        tiempoMs: (sqlData.tiempoMs || 0) + (payload.tiempoMs || 0),
+                        text: m.text.trim() ? m.text : 'No se obtuvo respuesta del servicio de datos.',
+                      }
+                    : m
+                )
+              );
+            } else if (payload.type === 'error') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        error: payload.error,
+                        text: m.text.trim()
+                          ? `${m.text}\n\n${payload.error}`
+                          : payload.error || 'Error al redactar el análisis.',
+                      }
+                    : m
+                )
+              );
+            }
+          } catch {
+            // Ignorar fragmentos JSON incompletos
+          }
+        }
+      }
     } catch (err: any) {
       const errorMsg: ChatMessage = {
         id: `asst_err_${Date.now()}`,
@@ -679,7 +816,7 @@ export default function AIAssistantWidget() {
             {loading && (
               <div className="flex items-center space-x-2 p-3 bg-muted/40 rounded-lg border border-border/70 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                <span>Consultando registros en base de datos...</span>
+                <span>{loadingStatus}</span>
               </div>
             )}
 

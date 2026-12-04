@@ -1,55 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import jwt from 'jsonwebtoken';
 import { processBusinessQueryOpenRouter, AVAILABLE_MODELS, DEFAULT_MODEL } from '@/lib/ai/openrouter';
 import { processBusinessQuery, GEMINI_MODEL } from '@/lib/ai/gemini';
 import { ChatCompletionMessage } from '@/lib/ai/query-pipeline';
+import { authenticateAiAdmin } from '@/lib/ai/auth';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
-
-interface AuthPayload {
-  id: number;
-  nombre: string;
-  rol: string;
-}
-
-function authenticateAdmin(request: NextRequest): { user?: AuthPayload; errorResponse?: NextResponse } {
-  const authHeader = request.headers.get('authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return {
-      errorResponse: NextResponse.json(
-        { error: 'No autorizado. Se requiere iniciar sesión como administrador.' },
-        { status: 401 }
-      ),
-    };
-  }
-
-  const token = authHeader.substring(7).trim();
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET) as AuthPayload;
-    if (!decoded || !decoded.id || decoded.rol !== 'Almacen') {
-      return {
-        errorResponse: NextResponse.json(
-          { error: 'Acceso denegado. Solo administradores de almacén pueden usar el asistente.' },
-          { status: 403 }
-        ),
-      };
-    }
-    return { user: decoded };
-  } catch {
-    return {
-      errorResponse: NextResponse.json(
-        { error: 'Sesión inválida o expirada. Por favor, inicia sesión nuevamente.' },
-        { status: 401 }
-      ),
-    };
-  }
-}
-
 export async function GET(request: NextRequest) {
-  const auth = authenticateAdmin(request);
+  const auth = authenticateAiAdmin(request);
   if (auth.errorResponse) return auth.errorResponse;
 
   const proveedor = process.env.OPENROUTER_API_KEY ? 'OpenRouter' : 'Gemini';
@@ -64,7 +23,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = authenticateAdmin(request);
+  const auth = authenticateAiAdmin(request);
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
@@ -100,14 +59,21 @@ export async function POST(request: NextRequest) {
 
     let resultado;
     let proveedor = 'OpenRouter';
+    const requestDeadline = Date.now() + 52000;
 
     if (process.env.OPENROUTER_API_KEY) {
       let openRouterFailed = false;
+      // Reservar tiempo suficiente por si hay que ejecutar el fallback de Gemini
+      const openRouterDeadline = process.env.GEMINI_API_KEY
+        ? Math.min(requestDeadline - 18000, Date.now() + 26000)
+        : requestDeadline;
+
       try {
         resultado = await processBusinessQueryOpenRouter(
           mensaje.trim(),
           resolvedOpenRouterModel,
-          validHistory
+          validHistory,
+          openRouterDeadline
         );
         proveedor = 'OpenRouter';
 
@@ -124,18 +90,18 @@ export async function POST(request: NextRequest) {
         openRouterFailed = true;
       }
 
-      if (openRouterFailed && process.env.GEMINI_API_KEY) {
-        resultado = await processBusinessQuery(mensaje.trim(), validHistory);
+      if (openRouterFailed && process.env.GEMINI_API_KEY && requestDeadline - Date.now() >= 10000) {
+        resultado = await processBusinessQuery(mensaje.trim(), validHistory, requestDeadline);
         proveedor = 'Gemini';
         resultado = {
           ...resultado,
           respuesta: `no se pudo acceder a openrouter, usando el fallback de Gemini\n\n${resultado.respuesta}`,
         };
       } else if (openRouterFailed && !resultado) {
-        throw new Error('No se pudo acceder a OpenRouter y GEMINI_API_KEY no está configurada.');
+        throw new Error('No se pudo acceder a OpenRouter y no hubo tiempo o clave para ejecutar el fallback de Gemini.');
       }
     } else {
-      resultado = await processBusinessQuery(mensaje.trim(), validHistory);
+      resultado = await processBusinessQuery(mensaje.trim(), validHistory, requestDeadline);
       proveedor = 'Gemini';
     }
 

@@ -3,6 +3,8 @@ import { SYSTEM_SCHEMA_CONTEXT } from './schema-context';
 import {
   validateAndSanitizeSql,
   runAiSqlPipeline,
+  executeAiSqlStage,
+  SqlStageResult,
   AiQueryResult,
   ChatCompletionMessage,
 } from './query-pipeline';
@@ -40,9 +42,127 @@ function formatGeminiError(err: any): Error {
   return new Error(err?.message || 'Error al comunicarse con Google Gemini.');
 }
 
+export async function executeSqlStageGemini(
+  userQuestion: string,
+  history: ChatCompletionMessage[] = [],
+  deadlineMs?: number
+): Promise<SqlStageResult> {
+  const genAI = getGenAI();
+
+  if (!genAI) {
+    return {
+      type: 'error',
+      respuesta:
+        'La clave de API de Gemini (`GEMINI_API_KEY`) no está configurada en las variables de entorno (.env). Agrégala para activar el asistente inteligente.',
+      error: 'GEMINI_API_KEY_MISSING',
+      tiempoMs: 0,
+    };
+  }
+
+  return executeAiSqlStage({
+    userQuestion,
+    providerLabel: 'Gemini',
+    history,
+    deadlineMs,
+    generateCompletion: async (
+      messages: ChatCompletionMessage[],
+      temperature: number,
+      _stage?: unknown,
+      timeoutMs?: number
+    ) => {
+      const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
+      const contents = messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => ({
+          role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+          parts: [{ text: m.content }],
+        }));
+
+      const model = genAI.getGenerativeModel({
+        model: GEMINI_MODEL,
+        ...(systemMsg ? { systemInstruction: systemMsg } : {}),
+        generationConfig: { temperature },
+      });
+
+      const effectiveTimeout = Math.max(3000, Math.min(timeoutMs ?? 18000, 25000));
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        const result = await Promise.race([
+          model.generateContent({ contents }),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(
+              () => reject(new Error(`Google Gemini tardó demasiado en responder (>${Math.round(effectiveTimeout / 1000)}s).`)),
+              effectiveTimeout
+            );
+          }),
+        ]);
+        return result.response.text();
+      } catch (err: any) {
+        throw formatGeminiError(err);
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    },
+  });
+}
+
+export async function* streamGemini(
+  messages: ChatCompletionMessage[],
+  temperature: number = 0.3,
+  timeoutMs: number = 45000
+): AsyncGenerator<string, void, unknown> {
+  const genAI = getGenAI();
+  if (!genAI) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+
+  const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
+  const contents = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+      parts: [{ text: m.content }],
+    }));
+
+  const model = genAI.getGenerativeModel({
+    model: GEMINI_MODEL,
+    ...(systemMsg ? { systemInstruction: systemMsg } : {}),
+    generationConfig: { temperature },
+  });
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(
+      () => reject(new Error(`Google Gemini tardó demasiado en iniciar el stream (>${Math.round(timeoutMs / 1000)}s).`)),
+      timeoutMs
+    );
+  });
+
+  try {
+    const streamResult = await Promise.race([
+      model.generateContentStream({ contents }),
+      timeoutPromise,
+    ]);
+    if (timeoutId) clearTimeout(timeoutId);
+
+    for await (const chunk of streamResult.stream) {
+      const text = chunk.text();
+      if (text) {
+        yield text;
+      }
+    }
+  } catch (err: any) {
+    throw formatGeminiError(err);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
 export async function processBusinessQuery(
   userQuestion: string,
-  history: ChatCompletionMessage[] = []
+  history: ChatCompletionMessage[] = [],
+  deadlineMs?: number
 ): Promise<AiQueryResult> {
   const genAI = getGenAI();
 
@@ -58,7 +178,13 @@ export async function processBusinessQuery(
     userQuestion,
     providerLabel: 'Gemini',
     history,
-    generateCompletion: async (messages: ChatCompletionMessage[], temperature: number) => {
+    deadlineMs,
+    generateCompletion: async (
+      messages: ChatCompletionMessage[],
+      temperature: number,
+      _stage?: unknown,
+      timeoutMs?: number
+    ) => {
       const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
       const contents = messages
         .filter((m) => m.role !== 'system')
@@ -73,11 +199,24 @@ export async function processBusinessQuery(
         generationConfig: { temperature },
       });
 
+      const effectiveTimeout = Math.max(3000, Math.min(timeoutMs ?? 18000, 22000));
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
       try {
-        const result = await model.generateContent({ contents });
+        const result = await Promise.race([
+          model.generateContent({ contents }),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(
+              () => reject(new Error(`Google Gemini tardó demasiado en responder (>${Math.round(effectiveTimeout / 1000)}s).`)),
+              effectiveTimeout
+            );
+          }),
+        ]);
         return result.response.text();
       } catch (err: any) {
         throw formatGeminiError(err);
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
     },
   });

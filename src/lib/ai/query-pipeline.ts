@@ -24,7 +24,8 @@ export type CompletionStage = 'sql' | 'interpret';
 export type GenerateCompletionFn = (
   messages: ChatCompletionMessage[],
   temperature: number,
-  stage?: CompletionStage
+  stage?: CompletionStage,
+  timeoutMs?: number
 ) => Promise<string>;
 
 interface SqlPlan {
@@ -362,14 +363,87 @@ function getLocalDateContext(now: Date): {
   };
 }
 
-export async function runAiSqlPipeline(params: {
+export type SqlStageResult =
+  | {
+      type: 'direct';
+      respuesta: string;
+      tiempoMs: number;
+    }
+  | {
+      type: 'error';
+      respuesta: string;
+      sqlEjecutado?: string;
+      error: string;
+      tiempoMs: number;
+    }
+  | {
+      type: 'data';
+      sqlEjecutado: string;
+      filas: any[];
+      totalFilas: number;
+      tiempoMs: number;
+    };
+
+export function buildInterpretationMessages(params: {
+  userQuestion: string;
+  sqlEjecutado: string;
+  filas: any[];
+  totalFilas?: number;
+}): ChatCompletionMessage[] {
+  const { userQuestion, sqlEjecutado, filas, totalFilas } = params;
+  const { fechaHoy, diaSemana } = getLocalDateContext(new Date());
+
+  const rowsForPrompt = filas.slice(0, 60);
+  const totalCount = typeof totalFilas === 'number' ? totalFilas : filas.length;
+  const truncationNote =
+    totalCount > rowsForPrompt.length
+      ? `\n(Nota: se muestran las primeras ${rowsForPrompt.length} de ${totalCount} filas totales devueltas).`
+      : '';
+
+  const promptInterpretacion = `
+Eres el Asistente Financiero y de Negocios de "Mi Tienda / Cafetería".
+Fecha de hoy: ${fechaHoy} (${diaSemana}).
+
+PREGUNTA ORIGINAL DEL USUARIO:
+"${userQuestion}"
+
+CONSULTA SQL EJECUTADA (ya resuelta sobre las columnas reales de PostgreSQL):
+${sqlEjecutado}
+
+DATOS REALES OBTENIDOS (${totalCount} registros):${truncationNote}
+${JSON.stringify(rowsForPrompt)}
+
+INSTRUCCIÓN DE REDACCIÓN:
+- Responde directamente con un tono ejecutivo, sobrio, formal y analítico.
+- ESTRICTAMENTE PROHIBIDO EL USO DE EMOJIS o íconos decorativos en todo el texto.
+- Si el usuario escribió nombres con errores ortográficos, abreviaturas o utilizó nombres de columnas que no existen literalmente (como stock_disponible, sucursal, costo, categoria, descripcion, etc.), interpreta y responde con naturalidad sobre las equivalencias reales consultadas (y si aporta claridad, indica brevemente cómo se homologó el término).
+- Si hay cifras de dinero, usa formato de moneda estándar (ej. $1,250.00).
+- Si hay márgenes o tasas, exprésalos con dos decimales y símbolo de porcentaje (ej. 35.40%).
+- Si hay comparativas o listas de registros, organízalas en tablas Markdown claras y ordenadas.
+- Si no hubo registros en el período o filtro indicado, indícalo con precisión y sugiere verificar otro rango o sucursal si aplica.
+- Si identificas una anomalía o punto de atención relevante, agrégalo al final bajo el encabezado 'Observación analítica:' de forma concisa.
+`;
+
+  return [
+    {
+      role: 'system',
+      content: 'Eres un asistente financiero y de analítica de negocios experto, preciso y conciso. Nunca uses emojis.',
+    },
+    { role: 'user', content: promptInterpretacion },
+  ];
+}
+
+export async function executeAiSqlStage(params: {
   userQuestion: string;
   providerLabel: string;
   generateCompletion: GenerateCompletionFn;
   history?: ChatCompletionMessage[];
-}): Promise<AiQueryResult> {
-  const { userQuestion, generateCompletion, history = [] } = params;
+  deadlineMs?: number;
+}): Promise<SqlStageResult> {
+  const { userQuestion, generateCompletion, history = [], deadlineMs } = params;
   const inicio = Date.now();
+  const effectiveDeadline = deadlineMs ?? inicio + 50000;
+  const getRemainingMs = () => Math.max(0, effectiveDeadline - Date.now());
 
   const { fechaHoy, diaSemana, anio, mes } = getLocalDateContext(new Date());
 
@@ -423,20 +497,23 @@ No incluyas texto ni explicaciones fuera del JSON.
         { role: 'user', content: userSqlPrompt },
       ],
       0.1,
-      'sql'
+      'sql',
+      Math.min(15000, getRemainingMs())
     );
     parsedPlan = parseAiPlanJson(rawSqlReply);
   } catch (err: any) {
     console.error(`Error al generar SQL (${params.providerLabel}):`, err);
     return {
+      type: 'error',
       respuesta: err.message || 'Tuve un problema al interpretar tu consulta. Por favor, intenta reformularla.',
-      error: err.message,
+      error: err.message || 'Error al generar SQL',
       tiempoMs: Date.now() - inicio,
     };
   }
 
   if (!parsedPlan.requiere_sql || !parsedPlan.sql) {
     return {
+      type: 'direct',
       respuesta:
         parsedPlan.mensaje_directo ||
         'Sistema de consultas listo. Indíqueme qué análisis de ventas, inventario, márgenes o sucursales desea revisar.',
@@ -458,6 +535,7 @@ No incluyas texto ni explicaciones fuera del JSON.
       sqlFinal = validateAndSanitizeSql(parsedPlan.sql || '');
     } catch (securityError: any) {
       return {
+        type: 'error',
         respuesta: securityError.message,
         sqlEjecutado: parsedPlan.sql,
         error: securityError.message,
@@ -471,7 +549,7 @@ No incluyas texto ni explicaciones fuera del JSON.
       lastDbError = null;
 
       // Paso 4: Recuperación inteligente ante 0 filas por posibles filtros rígidos o trampas del esquema
-      if (dbRows.length === 0 && !zeroRowRetried && attempt < maxTotalAttempts) {
+      if (dbRows.length === 0 && !zeroRowRetried && attempt < maxTotalAttempts && getRemainingMs() > 10000) {
         const recovery = shouldAttemptZeroRowRecovery(sqlFinal);
         if (recovery.shouldRetry) {
           zeroRowRetried = true;
@@ -495,7 +573,8 @@ Revisa la consulta anterior para la pregunta "${userQuestion}". Si es posible am
                 { role: 'user', content: retryPrompt },
               ],
               0.1,
-              'sql'
+              'sql',
+              Math.min(12000, getRemainingMs())
             );
             const nextPlan = parseAiPlanJson(correctedReply);
             if (nextPlan.sql && nextPlan.sql.trim() !== (parsedPlan.sql || '').trim()) {
@@ -513,7 +592,7 @@ Revisa la consulta anterior para la pregunta "${userQuestion}". Si es posible am
       lastDbError = dbError;
       console.warn(`Intento ${attempt} falló en PostgreSQL (${dbError.message}):`, sqlFinal);
 
-      if (syntaxRetries >= maxSyntaxRetries || attempt >= maxTotalAttempts) {
+      if (syntaxRetries >= maxSyntaxRetries || attempt >= maxTotalAttempts || getRemainingMs() < 8000) {
         break;
       }
       syntaxRetries++;
@@ -545,7 +624,8 @@ INSTRUCCIONES DE CORRECCIÓN:
             { role: 'user', content: fixPrompt },
           ],
           0.1,
-          'sql'
+          'sql',
+          Math.min(12000, getRemainingMs())
         );
         parsedPlan = parseAiPlanJson(fixedReply);
         if (!parsedPlan.sql) break;
@@ -559,6 +639,7 @@ INSTRUCCIONES DE CORRECCIÓN:
   if (lastDbError) {
     console.error('Error definitivo ejecutando SQL en DB:', lastDbError, 'Query:', sqlFinal);
     return {
+      type: 'error',
       respuesta: `No pude completar la consulta en la base de datos tras intentar corregir la sintaxis SQL. (${lastDbError.message})`,
       sqlEjecutado: sqlFinal,
       error: lastDbError.message,
@@ -566,54 +647,74 @@ INSTRUCCIONES DE CORRECCIÓN:
     };
   }
 
-  // Paso 5: Interpretación ejecutiva en lenguaje natural
-  const rowsForPrompt = dbRows.slice(0, 150);
-  const truncationNote =
-    dbRows.length > rowsForPrompt.length
-      ? `\n(Nota: se muestran las primeras ${rowsForPrompt.length} de ${dbRows.length} filas totales devueltas).`
-      : '';
+  return {
+    type: 'data',
+    sqlEjecutado: sqlFinal,
+    filas: dbRows.slice(0, 60),
+    totalFilas: dbRows.length,
+    tiempoMs: Date.now() - inicio,
+  };
+}
 
-  const promptInterpretacion = `
-Eres el Asistente Financiero y de Negocios de "Mi Tienda / Cafetería".
-Fecha de hoy: ${fechaHoy} (${diaSemana}).
+export async function runAiSqlPipeline(params: {
+  userQuestion: string;
+  providerLabel: string;
+  generateCompletion: GenerateCompletionFn;
+  history?: ChatCompletionMessage[];
+  deadlineMs?: number;
+}): Promise<AiQueryResult> {
+  const inicio = Date.now();
+  const effectiveDeadline = params.deadlineMs ?? inicio + 50000;
+  const getRemainingMs = () => Math.max(0, effectiveDeadline - Date.now());
 
-PREGUNTA ORIGINAL DEL USUARIO:
-"${userQuestion}"
+  const sqlStage = await executeAiSqlStage(params);
 
-CONSULTA SQL EJECUTADA (ya resuelta sobre las columnas reales de PostgreSQL):
-${sqlFinal}
+  if (sqlStage.type === 'direct') {
+    return {
+      respuesta: sqlStage.respuesta,
+      tiempoMs: sqlStage.tiempoMs,
+    };
+  }
 
-DATOS REALES OBTENIDOS (${dbRows.length} registros):${truncationNote}
-${JSON.stringify(rowsForPrompt, null, 2)}
+  if (sqlStage.type === 'error') {
+    return {
+      respuesta: sqlStage.respuesta,
+      sqlEjecutado: sqlStage.sqlEjecutado,
+      error: sqlStage.error,
+      tiempoMs: sqlStage.tiempoMs,
+    };
+  }
 
-INSTRUCCIÓN DE REDACCIÓN:
-- Responde directamente con un tono ejecutivo, sobrio, formal y analítico.
-- ESTRICTAMENTE PROHIBIDO EL USO DE EMOJIS o íconos decorativos en todo el texto.
-- Si el usuario escribió nombres con errores ortográficos, abreviaturas o utilizó nombres de columnas que no existen literalmente (como stock_disponible, sucursal, costo, categoria, descripcion, etc.), interpreta y responde con naturalidad sobre las equivalencias reales consultadas (y si aporta claridad, indica brevemente cómo se homologó el término).
-- Si hay cifras de dinero, usa formato de moneda estándar (ej. $1,250.00).
-- Si hay márgenes o tasas, exprésalos con dos decimales y símbolo de porcentaje (ej. 35.40%).
-- Si hay comparativas o listas de registros, organízalas en tablas Markdown claras y ordenadas.
-- Si no hubo registros en el período o filtro indicado, indícalo con precisión y sugiere verificar otro rango o sucursal si aplica.
-- Si identificas una anomalía o punto de atención relevante, agrégalo al final bajo el encabezado 'Observación analítica:' de forma concisa.
-`;
+  const { sqlEjecutado, filas, totalFilas } = sqlStage;
+
+  if (getRemainingMs() < 5000) {
+    return {
+      respuesta: `Obtuve ${totalFilas} resultados de la base de datos (resumen directo por límite de tiempo):\n\`\`\`json\n${JSON.stringify(filas.slice(0, 20), null, 2)}\n\`\`\``,
+      sqlEjecutado,
+      filas: filas.slice(0, 20),
+      tiempoMs: Date.now() - inicio,
+    };
+  }
+
+  const interpretMessages = buildInterpretationMessages({
+    userQuestion: params.userQuestion,
+    sqlEjecutado,
+    filas,
+    totalFilas,
+  });
 
   try {
-    const respuestaFinal = await generateCompletion(
-      [
-        {
-          role: 'system',
-          content: 'Eres un asistente financiero y de analítica de negocios experto, preciso y conciso. Nunca uses emojis.',
-        },
-        { role: 'user', content: promptInterpretacion },
-      ],
+    const respuestaFinal = await params.generateCompletion(
+      interpretMessages,
       0.3,
-      'interpret'
+      'interpret',
+      Math.min(18000, getRemainingMs())
     );
 
     return {
       respuesta: respuestaFinal,
-      sqlEjecutado: sqlFinal,
-      filas: dbRows.slice(0, 20),
+      sqlEjecutado,
+      filas: filas.slice(0, 20),
       tiempoMs: Date.now() - inicio,
     };
   } catch (interpretationError: any) {
@@ -628,17 +729,17 @@ INSTRUCCIÓN DE REDACCIÓN:
     if (isProviderFatal) {
       return {
         respuesta: errMsg,
-        sqlEjecutado: sqlFinal,
-        filas: dbRows.slice(0, 20),
+        sqlEjecutado,
+        filas: filas.slice(0, 20),
         error: errMsg,
         tiempoMs: Date.now() - inicio,
       };
     }
 
     return {
-      respuesta: `Obtuve ${dbRows.length} resultados de la base de datos:\n\`\`\`json\n${JSON.stringify(dbRows.slice(0, 20), null, 2)}\n\`\`\``,
-      sqlEjecutado: sqlFinal,
-      filas: dbRows.slice(0, 20),
+      respuesta: `Obtuve ${totalFilas} resultados de la base de datos:\n\`\`\`json\n${JSON.stringify(filas.slice(0, 20), null, 2)}\n\`\`\``,
+      sqlEjecutado,
+      filas: filas.slice(0, 20),
       tiempoMs: Date.now() - inicio,
     };
   }
