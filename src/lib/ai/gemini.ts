@@ -16,7 +16,7 @@ const getGenAI = () => {
   const key = getApiKey();
   return key ? new GoogleGenerativeAI(key) : null;
 };
-const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
 
 function formatGeminiError(err: any): Error {
   const errMsg = (err?.message || '').toLowerCase();
@@ -42,7 +42,7 @@ function formatGeminiError(err: any): Error {
 
 export async function processBusinessQuery(
   userQuestion: string,
-  _historialPrevio: Array<{ role: 'user' | 'model'; parts: string }> = []
+  history: ChatCompletionMessage[] = []
 ): Promise<AiQueryResult> {
   const genAI = getGenAI();
 
@@ -57,21 +57,24 @@ export async function processBusinessQuery(
   return runAiSqlPipeline({
     userQuestion,
     providerLabel: 'Gemini',
+    history,
     generateCompletion: async (messages: ChatCompletionMessage[], temperature: number) => {
       const systemMsg = messages.find((m) => m.role === 'system')?.content || '';
-      const conversationText = messages
+      const contents = messages
         .filter((m) => m.role !== 'system')
-        .map((m) => (m.role === 'assistant' ? `[Respuesta previa]:\n${m.content}` : m.content))
-        .join('\n\n');
+        .map((m) => ({
+          role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+          parts: [{ text: m.content }],
+        }));
 
       const model = genAI.getGenerativeModel({
-        model: MODEL_NAME,
+        model: GEMINI_MODEL,
         ...(systemMsg ? { systemInstruction: systemMsg } : {}),
         generationConfig: { temperature },
       });
 
       try {
-        const result = await model.generateContent(conversationText);
+        const result = await model.generateContent({ contents });
         return result.response.text();
       } catch (err: any) {
         throw formatGeminiError(err);

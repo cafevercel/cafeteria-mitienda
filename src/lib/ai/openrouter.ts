@@ -31,7 +31,7 @@ async function callOpenRouter(
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  const timeoutId = setTimeout(() => controller.abort(), 18000);
 
   let response: Response;
   try {
@@ -48,7 +48,7 @@ async function callOpenRouter(
     });
   } catch (err: any) {
     if (err?.name === 'AbortError') {
-      throw new Error(`El modelo (${model}) tardó demasiado en responder (>25s). Intenta con una pregunta más específica o cambia de modelo.`);
+      throw new Error(`El modelo (${model}) tardó demasiado en responder (>18s). Intenta con una pregunta más específica o cambia de modelo.`);
     }
     throw err;
   } finally {
@@ -79,13 +79,15 @@ async function callOpenRouter(
 
 export async function processBusinessQueryOpenRouter(
   userQuestion: string,
-  modelId: string = DEFAULT_MODEL
+  modelId: string = DEFAULT_MODEL,
+  history: ChatCompletionMessage[] = []
 ): Promise<AiQueryResult> {
   const selectedModel = modelId || DEFAULT_MODEL;
 
   return runAiSqlPipeline({
     userQuestion,
     providerLabel: `OpenRouter (${selectedModel})`,
+    history,
     generateCompletion: (messages, temperature, stage) =>
       callOpenRouter(messages, selectedModel, temperature, stage),
   });

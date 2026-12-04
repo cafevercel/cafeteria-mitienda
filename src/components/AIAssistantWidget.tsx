@@ -80,11 +80,17 @@ export default function AIAssistantWidget() {
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedSqlIds, setExpandedSqlIds] = useState<Record<string, boolean>>({});
+  const [activeProvider, setActiveProvider] = useState<'OpenRouter' | 'Gemini' | null>(null);
+  const [geminiModelName, setGeminiModelName] = useState<string>('Google Gemini');
   
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       try {
-        return localStorage.getItem('ai_selected_model') || DEFAULT_MODEL;
+        const saved = localStorage.getItem('ai_selected_model');
+        if (saved && AVAILABLE_MODELS.some((m) => m.id === saved)) {
+          return saved;
+        }
+        return DEFAULT_MODEL;
       } catch (e) {
         return DEFAULT_MODEL;
       }
@@ -123,6 +129,26 @@ export default function AIAssistantWidget() {
   }, [messages]);
 
   useEffect(() => {
+    if (!isOpen || activeProvider !== null) return;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    if (!token) return;
+
+    fetch('/api/ai/chat', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (info?.proveedor === 'Gemini' || info?.proveedor === 'OpenRouter') {
+          setActiveProvider(info.proveedor);
+          if (info.geminiModelo) {
+            setGeminiModelName(info.geminiModelo);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, activeProvider]);
+
+  useEffect(() => {
     if (isOpen) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
@@ -145,13 +171,28 @@ export default function AIAssistantWidget() {
     if (!customText) setInputMessage('');
     setLoading(true);
 
+    const historial = messages
+      .filter((m) => !m.error && m.text.trim().length > 0)
+      .slice(-6)
+      .map((m) => ({
+        role: m.sender === 'user' ? 'user' : 'assistant',
+        content: m.text,
+      }));
+
     try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
       const response = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
+        headers,
+        body: JSON.stringify({
           mensaje: textToSend,
-          modelo: selectedModel 
+          modelo: selectedModel,
+          historial,
         }),
       });
 
@@ -260,8 +301,10 @@ export default function AIAssistantWidget() {
       if (tableBuffer.length === 0) return;
       const rows = tableBuffer.map((line) =>
         line
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
           .split('|')
-          .slice(1, -1)
           .map((cell) => cell.trim())
       );
 
@@ -306,7 +349,12 @@ export default function AIAssistantWidget() {
     };
 
     lines.forEach((line, idx) => {
-      const isTableRow = line.trim().startsWith('|') && line.trim().endsWith('|');
+      const trimmedLine = line.trim();
+      const nextLineTrimmed = (lines[idx + 1] || '').trim();
+      const isTableRow =
+        (trimmedLine.startsWith('|') && trimmedLine.endsWith('|')) ||
+        (trimmedLine.includes('|') &&
+          (tableBuffer.length > 0 || /^[:\-\s|]+$/.test(nextLineTrimmed)));
 
       if (isTableRow) {
         tableBuffer.push(line);
@@ -315,19 +363,20 @@ export default function AIAssistantWidget() {
           flushTable(idx);
         }
 
-        const parts = line.split(/(\*\*.*?\*\*)/g);
-        const formattedLine = parts.map((part, pIdx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return (
-              <strong key={pIdx} className="font-semibold text-foreground">
-                {part.slice(2, -2)}
-              </strong>
-            );
-          }
-          return part;
-        });
+        const formatInlineBold = (text: string) =>
+          text.split(/(\*\*.*?\*\*)/g).map((part, pIdx) => {
+            if (part.startsWith('**') && part.endsWith('**')) {
+              return (
+                <strong key={pIdx} className="font-semibold text-foreground">
+                  {part.slice(2, -2)}
+                </strong>
+              );
+            }
+            return part;
+          });
 
-        const trimmed = line.trim();
+        const trimmed = trimmedLine;
+        const cleanObsCheck = trimmed.replace(/\*\*/g, '');
 
         if (trimmed.startsWith('###') || trimmed.startsWith('##')) {
           elements.push(
@@ -335,21 +384,25 @@ export default function AIAssistantWidget() {
               {trimmed.replace(/^#+\s*/, '')}
             </h4>
           );
-        } else if (trimmed.toLowerCase().startsWith('observación analítica:') || trimmed.toLowerCase().startsWith('observacion analitica:')) {
+        } else if (
+          cleanObsCheck.toLowerCase().startsWith('observación analítica:') ||
+          cleanObsCheck.toLowerCase().startsWith('observacion analitica:')
+        ) {
           elements.push(
             <div key={idx} className="my-2.5 p-2.5 rounded-md border-l-2 border-primary bg-primary/5 text-foreground text-xs leading-relaxed">
               <span className="font-semibold text-primary block mb-0.5 text-[11px] uppercase tracking-wide">
                 Observación analítica
               </span>
-              <span>{trimmed.replace(/^observaci[oó]n anal[ií]tica:\s*/i, '')}</span>
+              <span>{cleanObsCheck.replace(/^observaci[oó]n anal[ií]tica:\s*/i, '')}</span>
             </div>
           );
-        } else if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
+        } else if (trimmed.startsWith('•') || /^[-*]\s+/.test(trimmed)) {
+          const itemText = trimmed.replace(/^(?:•|[-*])\s*/, '');
           elements.push(
             <div key={idx} className="flex items-start space-x-2 my-1 pl-1">
               <span className="text-muted-foreground text-xs mt-0.5">•</span>
               <span className="text-xs leading-relaxed text-foreground/90">
-                {formattedLine}
+                {formatInlineBold(itemText)}
               </span>
             </div>
           );
@@ -358,7 +411,7 @@ export default function AIAssistantWidget() {
         } else {
           elements.push(
             <p key={idx} className="text-xs leading-relaxed text-foreground/90">
-              {formattedLine}
+              {formatInlineBold(line)}
             </p>
           );
         }
@@ -446,39 +499,48 @@ export default function AIAssistantWidget() {
           </div>
 
           {/* Selector de Modo de Procesamiento */}
-          <div className="px-3.5 py-2 bg-muted/40 border-b border-border flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider shrink-0">
-              Modo:
-            </span>
+          {activeProvider !== 'Gemini' && (
+            <div className="px-3.5 py-2 bg-muted/40 border-b border-border flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider shrink-0">
+                Modo:
+              </span>
 
-            <div className="flex items-center space-x-1 bg-muted/80 p-0.5 rounded-lg border border-border/80">
-              {AVAILABLE_MODELS.map((m) => {
-                const isSelected = selectedModel === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    onClick={() => setSelectedModel(m.id)}
-                    title={m.descripcion}
-                    className={`px-2.5 py-1 rounded-md text-[11px] transition-all shrink-0 ${
-                      isSelected
-                        ? 'bg-card text-foreground font-semibold shadow-2xs border border-border/80'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-card/50'
-                    }`}
-                  >
-                    {m.tag}
-                  </button>
-                );
-              })}
+              <div className="flex items-center space-x-1 bg-muted/80 p-0.5 rounded-lg border border-border/80">
+                {AVAILABLE_MODELS.map((m) => {
+                  const isSelected = selectedModel === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      onClick={() => setSelectedModel(m.id)}
+                      title={m.descripcion}
+                      className={`px-2.5 py-1 rounded-md text-[11px] transition-all shrink-0 ${
+                        isSelected
+                          ? 'bg-card text-foreground font-semibold shadow-2xs border border-border/80'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-card/50'
+                      }`}
+                    >
+                      {m.tag}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Subheader de Contexto */}
           <div className="px-3.5 py-1.5 bg-muted/20 border-b border-border/60 flex items-center justify-between text-[11px] text-muted-foreground">
             <span className="truncate">
-              Motor: <span className="font-medium text-foreground">{currentModelMeta.nombre}</span>
+              Motor:{' '}
+              <span className="font-medium text-foreground">
+                {activeProvider === 'Gemini' ? geminiModelName : currentModelMeta.nombre}
+              </span>
             </span>
             <span className="text-[10px] text-muted-foreground/80 shrink-0">
-              {currentModelMeta.tier === 'free' ? 'Modo sin costo' : 'Consumo por consulta'}
+              {activeProvider === 'Gemini'
+                ? 'Google Gemini'
+                : currentModelMeta.tier === 'free'
+                  ? 'Modo sin costo'
+                  : 'Consumo por consulta'}
             </span>
           </div>
 
@@ -541,12 +603,12 @@ export default function AIAssistantWidget() {
                         </div>
 
                         {/* Botón de alternancia rápida si no hay saldo */}
-                        {msg.text.includes('CRÉDITOS_INSUFICIENTES') && (
+                        {(msg.text.includes('CRÉDITOS_INSUFICIENTES') || msg.error?.includes('CRÉDITOS_INSUFICIENTES')) && (
                           <div className="pt-2">
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => setSelectedModel('nvidia/nemotron-3.5-lightning:free')}
+                              onClick={() => setSelectedModel(DEFAULT_MODEL)}
                               className="text-xs border-border hover:bg-muted"
                             >
                               Cambiar al modo Estándar (Sin costo)

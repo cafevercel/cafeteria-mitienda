@@ -115,6 +115,39 @@ function hasTopLevelLimit(sql: string): boolean {
   return false;
 }
 
+/**
+ * Reemplaza el contenido de literales de texto '...' por '' para evitar falsos positivos
+ * al validar palabras clave prohibidas en SQL.
+ */
+function stripSqlStringLiterals(sql: string): string {
+  let out = '';
+  let i = 0;
+  let inSingleQuote = false;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'") {
+      if (!inSingleQuote) {
+        inSingleQuote = true;
+        out += "''";
+      } else if (sql[i + 1] === "'") {
+        i += 2;
+        continue;
+      } else {
+        inSingleQuote = false;
+      }
+      i++;
+      continue;
+    }
+    if (!inSingleQuote) {
+      out += ch;
+    }
+    i++;
+  }
+
+  return out;
+}
+
 // Sanitizador y validador de seguridad SQL
 export function validateAndSanitizeSql(rawSql: string): string {
   let sqlClean = rawSql.replace(/```sql/gi, '').replace(/```/g, '').trim();
@@ -124,7 +157,8 @@ export function validateAndSanitizeSql(rawSql: string): string {
     sqlClean = sqlClean.slice(0, -1).trim();
   }
 
-  const upper = sqlClean.toUpperCase();
+  const sqlWithoutLiterals = stripSqlStringLiterals(sqlClean);
+  const upper = sqlWithoutLiterals.trim().toUpperCase();
 
   if (!upper.startsWith('SELECT') && !upper.startsWith('WITH')) {
     throw new Error('Por motivos de seguridad, solo se permiten consultas de lectura (SELECT).');
@@ -144,25 +178,73 @@ export function validateAndSanitizeSql(rawSql: string): string {
     /\bEXECUTE\b/i,
     /\bCALL\b/i,
     /\bCOPY\b/i,
-    /\bINTO\s+OUTFILE\b/i,
+    /\bINTO\b/i,
     /\bPG_SLEEP\b/i,
     /\bINFORMATION_SCHEMA\b/i,
     /\bPG_CATALOG\b/i,
+    /\bPG_STAT_/i,
+    /\bPG_ROLES\b/i,
+    /\bPG_USER\b/i,
+    /\bPG_SHADOW\b/i,
+    /\bPG_AUTHID\b/i,
+    /\bCURRENT_SETTING\b/i,
     /\bPASSWORD\b/i,
     /;\s*[A-Z]/i,
   ];
 
   for (const pattern of forbiddenPatterns) {
-    if (pattern.test(sqlClean)) {
+    if (pattern.test(sqlWithoutLiterals)) {
       throw new Error('Consulta rechazada por seguridad: comando o columna no autorizada detectada.');
     }
   }
 
   if (!hasTopLevelLimit(sqlClean)) {
     sqlClean += ' LIMIT 500';
+  } else {
+    sqlClean = sqlClean.replace(/\bLIMIT\s+(\d+)\s*$/i, (_m, numStr) => {
+      const n = parseInt(numStr, 10);
+      return `LIMIT ${Math.min(Number.isFinite(n) && n > 0 ? n : 500, 500)}`;
+    });
   }
 
   return sqlClean;
+}
+
+/**
+ * Extrae el primer objeto JSON balanceado {...} respetando cadenas de texto.
+ */
+function extractFirstBalancedJsonObject(text: string): string {
+  const start = text.indexOf('{');
+  if (start === -1) return text;
+
+  let depth = 0;
+  let inString = false;
+
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') {
+        i++; // saltar carácter escapado
+        continue;
+      }
+      if (c === '"') {
+        inString = false;
+      }
+    } else {
+      if (c === '"') {
+        inString = true;
+      } else if (c === '{') {
+        depth++;
+      } else if (c === '}') {
+        depth--;
+        if (depth === 0) {
+          return text.slice(start, i + 1);
+        }
+      }
+    }
+  }
+
+  return text.slice(start);
 }
 
 /**
@@ -170,8 +252,7 @@ export function validateAndSanitizeSql(rawSql: string): string {
  */
 export function parseAiPlanJson(rawReply: string): SqlPlan {
   const cleaned = rawReply.replace(/```json/gi, '').replace(/```/g, '').trim();
-  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-  const candidate = jsonMatch ? jsonMatch[0] : cleaned;
+  const candidate = extractFirstBalancedJsonObject(cleaned);
 
   try {
     return JSON.parse(candidate);
@@ -181,17 +262,28 @@ export function parseAiPlanJson(rawReply: string): SqlPlan {
     let inString = false;
     for (let i = 0; i < candidate.length; i++) {
       const c = candidate[i];
-      const prev = i > 0 ? candidate[i - 1] : '';
-      if (c === '"' && prev !== '\\') {
-        inString = !inString;
-        escaped += c;
-      } else if (inString && c === '\n') {
-        escaped += '\\n';
-      } else if (inString && c === '\r') {
-        escaped += ' ';
-      } else if (inString && c === '\t') {
-        escaped += ' ';
+      if (inString) {
+        if (c === '\\' && i + 1 < candidate.length) {
+          escaped += c + candidate[i + 1];
+          i++;
+          continue;
+        }
+        if (c === '"') {
+          inString = false;
+          escaped += c;
+        } else if (c === '\n') {
+          escaped += '\\n';
+        } else if (c === '\r') {
+          escaped += ' ';
+        } else if (c === '\t') {
+          escaped += ' ';
+        } else {
+          escaped += c;
+        }
       } else {
+        if (c === '"') {
+          inString = true;
+        }
         escaped += c;
       }
     }
@@ -243,17 +335,43 @@ function shouldAttemptZeroRowRecovery(sql: string): { shouldRetry: boolean; reas
   return { shouldRetry: false, reason: '' };
 }
 
+function getLocalDateContext(now: Date): {
+  fechaHoy: string;
+  diaSemana: string;
+  anio: number;
+  mes: number;
+} {
+  const tz = 'America/Havana';
+  const fechaHoy = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const rawDay = new Intl.DateTimeFormat('es-ES', {
+    timeZone: tz,
+    weekday: 'long',
+  }).format(now);
+  const diaSemana = rawDay.charAt(0).toUpperCase() + rawDay.slice(1);
+  const [anioStr, mesStr] = fechaHoy.split('-');
+  return {
+    fechaHoy,
+    diaSemana,
+    anio: Number(anioStr) || now.getFullYear(),
+    mes: Number(mesStr) || now.getMonth() + 1,
+  };
+}
+
 export async function runAiSqlPipeline(params: {
   userQuestion: string;
   providerLabel: string;
   generateCompletion: GenerateCompletionFn;
+  history?: ChatCompletionMessage[];
 }): Promise<AiQueryResult> {
-  const { userQuestion, generateCompletion } = params;
+  const { userQuestion, generateCompletion, history = [] } = params;
   const inicio = Date.now();
 
-  const now = new Date();
-  const fechaHoy = now.toISOString().split('T')[0];
-  const diaSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'][now.getDay()];
+  const { fechaHoy, diaSemana, anio, mes } = getLocalDateContext(new Date());
 
   // Paso 0: Pre-resolución inteligente de entidades con tolerancia ortográfica y fonética
   const entities = await resolveQueryEntities(userQuestion);
@@ -263,8 +381,8 @@ ${SYSTEM_SCHEMA_CONTEXT}
 
 INFORMACIÓN TEMPORAL ACTUAL:
 - Fecha de hoy: ${fechaHoy} (${diaSemana})
-- Año actual: ${now.getFullYear()}
-- Mes actual: ${now.getMonth() + 1}
+- Año actual: ${anio}
+- Mes actual: ${mes}
 ${entities.formattedHint}
 `;
 
@@ -292,11 +410,16 @@ Si la pregunta es únicamente un saludo o conversación general sin necesidad de
 No incluyas texto ni explicaciones fuera del JSON.
 `;
 
+  const sanitizedHistory = history
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .slice(-6);
+
   let parsedPlan: SqlPlan = {};
   try {
     const rawSqlReply = await generateCompletion(
       [
         { role: 'system', content: systemPrompt },
+        ...sanitizedHistory,
         { role: 'user', content: userSqlPrompt },
       ],
       0.1,
@@ -321,14 +444,16 @@ No incluyas texto ni explicaciones fuera del JSON.
     };
   }
 
-  // Paso 2 y 3: Validación + Ejecución con auto-corrección ante errores de PostgreSQL (hasta 2 reintentos)
+  // Paso 2 y 3: Validación + Ejecución con auto-corrección (presupuesto separado para sintaxis y 0 filas)
   let sqlFinal = '';
   let dbRows: any[] = [];
   let lastDbError: any = null;
   let zeroRowRetried = false;
-  const maxSqlAttempts = 2;
+  let syntaxRetries = 0;
+  const maxSyntaxRetries = 1;
+  const maxTotalAttempts = 3;
 
-  for (let attempt = 1; attempt <= maxSqlAttempts; attempt++) {
+  for (let attempt = 1; attempt <= maxTotalAttempts; attempt++) {
     try {
       sqlFinal = validateAndSanitizeSql(parsedPlan.sql || '');
     } catch (securityError: any) {
@@ -346,7 +471,7 @@ No incluyas texto ni explicaciones fuera del JSON.
       lastDbError = null;
 
       // Paso 4: Recuperación inteligente ante 0 filas por posibles filtros rígidos o trampas del esquema
-      if (dbRows.length === 0 && !zeroRowRetried && attempt < maxSqlAttempts) {
+      if (dbRows.length === 0 && !zeroRowRetried && attempt < maxTotalAttempts) {
         const recovery = shouldAttemptZeroRowRecovery(sqlFinal);
         if (recovery.shouldRetry) {
           zeroRowRetried = true;
@@ -388,9 +513,10 @@ Revisa la consulta anterior para la pregunta "${userQuestion}". Si es posible am
       lastDbError = dbError;
       console.warn(`Intento ${attempt} falló en PostgreSQL (${dbError.message}):`, sqlFinal);
 
-      if (attempt >= maxSqlAttempts) {
+      if (syntaxRetries >= maxSyntaxRetries || attempt >= maxTotalAttempts) {
         break;
       }
+      syntaxRetries++;
 
       // Auto-corrección ante errores de columna inexistente, relación, función no instalada o tipos
       const realSchemaCols = await getRealSchemaColumnsText(sqlFinal);
@@ -492,6 +618,23 @@ INSTRUCCIÓN DE REDACCIÓN:
     };
   } catch (interpretationError: any) {
     console.error(`Error al interpretar respuesta (${params.providerLabel}):`, interpretationError);
+    const errMsg = String(interpretationError?.message || '');
+    const isProviderFatal =
+      errMsg.includes('CRÉDITOS_INSUFICIENTES') ||
+      errMsg.includes('CLAVE_INVÁLIDA') ||
+      errMsg.includes('API_KEY') ||
+      errMsg.includes('límite de consultas');
+
+    if (isProviderFatal) {
+      return {
+        respuesta: errMsg,
+        sqlEjecutado: sqlFinal,
+        filas: dbRows.slice(0, 20),
+        error: errMsg,
+        tiempoMs: Date.now() - inicio,
+      };
+    }
+
     return {
       respuesta: `Obtuve ${dbRows.length} resultados de la base de datos:\n\`\`\`json\n${JSON.stringify(dbRows.slice(0, 20), null, 2)}\n\`\`\``,
       sqlEjecutado: sqlFinal,
