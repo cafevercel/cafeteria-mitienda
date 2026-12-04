@@ -174,4 +174,8 @@ El usuario (o un prompt externo) frecuentemente mencionará nombres de columnas 
 4. SEGURIDAD Y SOLO LECTURA:
    - Genera únicamente consultas SELECT o WITH de solo lectura.
    - NUNCA consultes columnas llamadas password ni tablas del sistema.
+
+5. TIPOS DE FECHA Y ALIAS EN POSTGRESQL (EVITA ERRORES COMUNES):
+   - "ventas.fecha" es timestamp: restar "CURRENT_DATE - MAX(v.fecha)" devuelve un INTERVAL, NO un entero (falla al comparar "> 30"). Para calcular días sin venta como entero usa SIEMPRE: "(CURRENT_DATE - MAX(v.fecha)::date)" o "EXTRACT(DAY FROM (NOW() - MAX(v.fecha)))::int".
+   - Evita ambigüedad de columnas en CTEs y JOINs: califica siempre las columnas con su alias (ej. "pm.producto", "v.producto") y NO uses el alias "producto" para "p.nombre" si en el mismo ámbito existe "ventas.producto" (usa "producto_nombre").
 `;

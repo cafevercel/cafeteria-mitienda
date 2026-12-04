@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     if (process.env.OPENROUTER_API_KEY) {
       let openRouterFailed = false;
       const openRouterDeadline = process.env.GEMINI_API_KEY
-        ? Math.min(requestDeadline - 20000, Date.now() + 18000)
+        ? Math.min(requestDeadline - 18000, Date.now() + 25000)
         : requestDeadline;
 
       try {

@@ -122,7 +122,8 @@ export async function* streamOpenRouter(
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  // Timeout para conexión inicial / primer byte (si falla, permite fallback rápido a Gemini)
+  let timeoutId = setTimeout(() => controller.abort(), Math.min(timeoutMs, 15000));
 
   let response: Response;
   try {
@@ -164,6 +165,14 @@ export async function* streamOpenRouter(
     throw new Error(`OpenRouter (${model}): ${errorMsg}`);
   }
 
+  // Conexión establecida: cambiar a timeout por inactividad entre chunks (18s)
+  clearTimeout(timeoutId);
+  const resetInactivityTimeout = () => {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => controller.abort(), 18000);
+  };
+  resetInactivityTimeout();
+
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -172,6 +181,7 @@ export async function* streamOpenRouter(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      resetInactivityTimeout();
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');

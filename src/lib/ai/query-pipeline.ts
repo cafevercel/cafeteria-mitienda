@@ -631,7 +631,7 @@ Revisa la consulta anterior para la pregunta "${userQuestion}". Si es posible am
       lastDbError = dbError;
       console.warn(`Intento ${attempt} falló en PostgreSQL (${dbError.message}):`, sqlFinal);
 
-      if (syntaxRetries >= maxSyntaxRetries || attempt >= maxTotalAttempts || getRemainingMs() < 8000) {
+      if (syntaxRetries >= maxSyntaxRetries || attempt >= maxTotalAttempts || getRemainingMs() < 4500) {
         break;
       }
       syntaxRetries++;
