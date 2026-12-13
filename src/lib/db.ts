@@ -65,6 +65,7 @@ export async function ensureDbSchema() {
         activa BOOLEAN DEFAULT true NOT NULL,
         creado_en TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL
       );
+      ALTER TABLE bitacora_moderadores ADD COLUMN IF NOT EXISTS resumen_entrega JSONB;
     `);
     schemaInitialized = true;
     console.log('✅ Esquema de base de datos verificado y actualizado.');

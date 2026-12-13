@@ -1484,9 +1484,29 @@ export const getBitacoraModerador = async (moderadorId: string): Promise<any[]> 
   }
 };
 
-export const logModeradorAccion = async (moderadorId: string, accion: string, detalles: string): Promise<any> => {
+export const logModeradorAccion = async (
+  moderadorId: string,
+  accion: string,
+  detalles: string,
+  resumenEntrega?: {
+    total_unidades: number;
+    total_monto: number;
+    items: Array<{
+      producto_id?: number;
+      nombre: string;
+      cantidad: number;
+      precio_compra: number;
+      subtotal: number;
+    }>;
+  }
+): Promise<any> => {
   try {
-    const response = await api.post('/moderador/log', { moderadorId, accion, detalles });
+    const response = await api.post('/moderador/log', {
+      moderadorId,
+      accion,
+      detalles,
+      ...(resumenEntrega ? { resumen_entrega: resumenEntrega } : {}),
+    });
     return response.data;
   } catch (error) {
     console.error('Error al guardar log de moderador:', error);

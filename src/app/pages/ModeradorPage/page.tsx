@@ -338,9 +338,23 @@ export default function ModeradorPage() {
   }, [checkAuth]);
 
   // Log action helper
-  const logAccion = async (accion: string, detalles: string) => {
+  const logAccion = async (
+    accion: string,
+    detalles: string,
+    resumenEntrega?: {
+      total_unidades: number;
+      total_monto: number;
+      items: Array<{
+        producto_id?: number;
+        nombre: string;
+        cantidad: number;
+        precio_compra: number;
+        subtotal: number;
+      }>;
+    }
+  ) => {
     if (moderadorInfo) {
-      await logModeradorAccion(moderadorInfo.id, accion, detalles);
+      await logModeradorAccion(moderadorInfo.id, accion, detalles, resumenEntrega);
     }
   };
 
@@ -648,7 +662,13 @@ export default function ModeradorPage() {
       const targetVendor = vendedores.find(v => v.id.toString() === selectedVendedorDeliver);
 
       let totalItems = 0;
-      const productosEntregados: { nombre: string; cantidad: number }[] = [];
+      const productosEntregados: Array<{
+        producto_id: number;
+        nombre: string;
+        cantidad: number;
+        precio_compra: number;
+        subtotal: number;
+      }> = [];
       for (const [productId, productData] of Object.entries(selectedProductsDeliver)) {
         const { cantidad, parametros } = productData;
         const producto = inventario.find(p => p.id.toString() === productId.toString());
@@ -677,7 +697,14 @@ export default function ModeradorPage() {
           Number(selectedVendedorDeliver)
         );
         totalItems += cantidadTotal;
-        productosEntregados.push({ nombre: producto.nombre, cantidad: cantidadTotal });
+        const precioCompra = Number(producto.precio_compra) || 0;
+        productosEntregados.push({
+          producto_id: Number(producto.id),
+          nombre: producto.nombre,
+          cantidad: cantidadTotal,
+          precio_compra: precioCompra,
+          subtotal: precioCompra * cantidadTotal,
+        });
       }
 
       if (totalItems > 0) {
@@ -690,7 +717,12 @@ export default function ModeradorPage() {
           const listaProductos = productosEntregados.map(p => `"${p.nombre}": ${p.cantidad}`).join(', ');
           detalleEntrega = `Entregó ${totalItems} unidades totales (${listaProductos}) al punto de venta "${targetVendor?.nombre}"`;
         }
-        await logAccion('entregar_producto', detalleEntrega);
+        const totalMonto = productosEntregados.reduce((sum, p) => sum + p.subtotal, 0);
+        await logAccion('entregar_producto', detalleEntrega, {
+          total_unidades: totalItems,
+          total_monto: totalMonto,
+          items: productosEntregados,
+        });
       } else {
         toast({ title: "Advertencia", description: "Debe ingresar una cantidad mayor que cero para los productos seleccionados", variant: "default" });
       }

@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
+import {
+  buildPriceMap,
+  buildResumenEntregaFromDetalles,
+  isEntregaLog,
+  ResumenEntrega,
+} from '@/lib/bitacora-entrega';
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { moderadorId, accion, detalles } = body;
+    const { moderadorId, accion, detalles, resumen_entrega } = body;
 
     if (!moderadorId || !accion || !detalles) {
       return NextResponse.json(
@@ -13,12 +19,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let resumenToSave: ResumenEntrega | null = null;
+
+    if (resumen_entrega && typeof resumen_entrega === 'object') {
+      resumenToSave = resumen_entrega as ResumenEntrega;
+    } else if (isEntregaLog(accion, detalles)) {
+      const productosResult = await query(
+        `SELECT LOWER(TRIM(nombre)) as nombre_norm, precio_compra FROM productos`
+      );
+      const priceMap = buildPriceMap(productosResult.rows);
+      resumenToSave = buildResumenEntregaFromDetalles(detalles, priceMap);
+    }
+
     // Insertar el log en la tabla bitacora_moderadores
     const result = await query(
-      `INSERT INTO bitacora_moderadores (moderador_id, accion, detalles, fecha)
-       VALUES ($1, $2, $3, NOW())
+      `INSERT INTO bitacora_moderadores (moderador_id, accion, detalles, fecha, resumen_entrega)
+       VALUES ($1, $2, $3, NOW(), $4::jsonb)
        RETURNING *`,
-      [moderadorId, accion, detalles]
+      [moderadorId, accion, detalles, resumenToSave ? JSON.stringify(resumenToSave) : null]
     );
 
     return NextResponse.json({ success: true, log: result.rows[0] });
