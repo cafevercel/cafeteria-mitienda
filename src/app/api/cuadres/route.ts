@@ -37,7 +37,7 @@ async function processCaja(req: NextRequest, trace: string) {
     actor = jwt.verify(
       (req.headers.get('authorization') || '').replace(/^Bearer /, ''),
       secret,
-      { algorithms: ['HS256'] },
+      { algorithms: ['HS256'], ignoreExpiration: true },
     ) as jwt.JwtPayload;
   } catch (error) {
     console.warn('[Caja] Autenticación', { trace, motivo: error instanceof Error ? error.name : 'JWT' });
@@ -140,6 +140,19 @@ async function processCaja(req: NextRequest, trace: string) {
       return NextResponse.json(rows);
     }
     const { jornada, efectivo, transferencia, nota = '', ef, tr } = b;
+    if (req.method === 'DELETE' && role === 'Almacen') {
+      if (!date(jornada)) return fail('Jornada inválida');
+      const result = await query(
+        `with del_rev as (
+          delete from ventas_revision_caja where punto=$1 and jornada=$2
+        )
+        delete from cuadres_caja where punto=$1 and jornada=$2 and moderador=$3 returning punto`,
+        [p, jornada, mod],
+      );
+      return result.rows.length
+        ? NextResponse.json({ ok: true })
+        : fail('Cuadre no encontrado', 404);
+    }
     if (
       !date(jornada) ||
       !money(efectivo) ||
@@ -190,4 +203,4 @@ async function processCaja(req: NextRequest, trace: string) {
     return fail('No se pudo procesar el cuadre', 500);
   }
 }
-export { handle as GET, handle as POST, handle as PATCH };
+export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };

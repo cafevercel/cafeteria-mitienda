@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.substring(7);
       try {
-        const decoded = jwt.verify(token, JWT_SECRET) as { id: number; nombre: string; rol: string };
+        const decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true }) as { id: number; nombre: string; rol: string };
         
         if (decoded && decoded.id) {
           const result = await query(

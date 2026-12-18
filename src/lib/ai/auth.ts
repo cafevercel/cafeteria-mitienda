@@ -25,7 +25,7 @@ export function authenticateAiAdmin(request: NextRequest): {
 
   const token = authHeader.substring(7).trim();
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as AiAuthPayload;
+    const decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true }) as AiAuthPayload;
     if (!decoded || !decoded.id || decoded.rol !== 'Almacen') {
       return {
         errorResponse: NextResponse.json(

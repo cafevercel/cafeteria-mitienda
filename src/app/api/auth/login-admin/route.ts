@@ -42,15 +42,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Generar token JWT
+    // Generar token JWT permanente (sin expiración para uso offline)
     const token = jwt.sign(
       {
         id: usuario.id,
         nombre: usuario.nombre,
         rol: usuario.rol
       },
-      JWT_SECRET,
-      { expiresIn: '24h' }
+      JWT_SECRET
     );
 
     return NextResponse.json({

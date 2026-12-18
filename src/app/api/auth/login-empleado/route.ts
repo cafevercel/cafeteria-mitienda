@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
     const usuario = usuarios[0];
 
-    // Generar token JWT
+    // Generar token JWT permanente (sin expiración para uso offline)
     const token = jwt.sign(
       {
         empleadoId: empleado.id,
@@ -67,8 +67,7 @@ export async function POST(request: NextRequest) {
         usuarioNombre: usuario.nombre,
         rol: 'Vendedor' // Los empleados siempre tienen rol Vendedor
       },
-      JWT_SECRET,
-      { expiresIn: '24h' }
+      JWT_SECRET
     );
 
     return NextResponse.json({
