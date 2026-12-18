@@ -1,3 +1,4 @@
+import CuadresCaja from './CuadresCaja';
 import React, { useState, useEffect, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,7 +14,7 @@ import { es } from "date-fns/locale";
 import { 
   Shield, Plus, Edit, Trash2, Calendar, ClipboardList, Loader2, UserCheck, UserX, Phone, 
   ClipboardCheck, FileSpreadsheet, Download, AlertTriangle, Eye, CheckCircle2, XCircle,
-  PackageCheck, ArrowRightLeft, Layers, X
+  Wallet, PackageCheck, ArrowRightLeft, Layers, X
 } from 'lucide-react';
 import { toast } from "@/hooks/use-toast";
 import {
@@ -67,6 +68,7 @@ export default function ModeradoresSection() {
   const [showAddEditDialog, setShowAddEditDialog] = useState(false);
   const [showOptionsDialog, setShowOptionsDialog] = useState(false);
   const [showBitacoraDialog, setShowBitacoraDialog] = useState(false);
+  const [showCaja, setShowCaja] = useState(false);
   const [showInventariosDialog, setShowInventariosDialog] = useState(false);
   const [showInventarioDetalleDialog, setShowInventarioDetalleDialog] = useState(false);
   
@@ -583,9 +585,23 @@ export default function ModeradoresSection() {
         </div>
       )}
 
+      {selectedModerador && (
+        <Dialog open={showCaja} onOpenChange={setShowCaja}>
+          <DialogContent className="w-[96vw] max-w-4xl max-h-[92dvh] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-xl p-0 gap-0">
+            <DialogHeader className="border-b p-4 pr-10 text-left">
+              <DialogTitle className="text-base sm:text-lg">Cuadres de caja</DialogTitle>
+              <p className="text-sm text-slate-600 break-words">{selectedModerador.nombre}</p>
+            </DialogHeader>
+            <div className="overflow-y-auto overscroll-contain p-3 sm:p-5">
+              <CuadresCaja key={selectedModerador.id} moderador={selectedModerador.id} />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {/* OPTIONS DIALOG */}
       <Dialog open={showOptionsDialog} onOpenChange={setShowOptionsDialog}>
-        <DialogContent className="w-[95vw] sm:max-w-sm p-4 sm:p-6 rounded-xl">
+        <DialogContent className="w-[95vw] sm:max-w-sm max-h-[92dvh] overflow-y-auto p-4 sm:p-6 rounded-xl">
           <DialogHeader>
             <DialogTitle className="text-base sm:text-lg font-bold text-gray-800 pr-6 truncate">
               Gestionar: {selectedModerador?.nombre}
@@ -611,6 +627,17 @@ export default function ModeradoresSection() {
               <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm">Inventarios Realizados</div>
                 <div className="text-xs text-emerald-600 font-normal whitespace-normal">Auditorías físicas vs virtual</div>
+              </div>
+            </Button>
+
+            <Button
+              onClick={() => { setShowOptionsDialog(false); setShowCaja(true); }}
+              className="bg-indigo-50 border border-indigo-200 text-indigo-950 hover:bg-indigo-100 flex items-center justify-start gap-3 min-h-12 h-auto py-2.5 px-3 text-left"
+            >
+              <Wallet className="w-5 h-5 text-indigo-600 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-sm">Cuadres de caja</div>
+                <div className="text-xs text-indigo-700 font-normal whitespace-normal">Consultar cierres y descargar Excel</div>
               </div>
             </Button>
 
@@ -1185,6 +1212,7 @@ export default function ModeradoresSection() {
               </div>
             ) : selectedInventarioDetalle ? (
               <div className="space-y-4">
+                {!!selectedInventarioDetalle.vendedor_id && selectedModerador && <CuadresCaja moderador={selectedModerador.id} inventario={selectedInventarioDetalle} />}
                 {/* Resumen Cards (Mobile first grid) */}
                 <div className="grid grid-cols-3 gap-2 sm:gap-3">
                   <div className="bg-gray-50 p-2.5 sm:p-3 rounded-lg border border-gray-200 text-center">

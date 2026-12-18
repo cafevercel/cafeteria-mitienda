@@ -22,6 +22,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    const caja = await query('SELECT 1 FROM cuadres_caja WHERE punto=$1 AND jornada=jornada_caja()', [vendedorId]);
+    if (caja.rows.length) return NextResponse.json({error:'Caja cerrada hasta las 6 a. m.'},{status:409});
     const fechaVenta = new Date(fecha);
     const vId = parseInt(vendedorId, 10);
     const pId = parseInt(productoId, 10);
@@ -256,6 +258,9 @@ export async function POST(request: NextRequest) {
     return response;
   } catch (error) {
     await query('ROLLBACK');
+    if (error instanceof Error && error.message.includes('CAJA_CERRADA')) {
+      return NextResponse.json({error:'Caja cerrada hasta las 6 a. m.'},{status:409});
+    }
     console.error('Error al crear venta:', error);
     return NextResponse.json({ error: 'Error al crear venta' }, { status: 500 });
   }

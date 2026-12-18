@@ -23,9 +23,38 @@ export async function POST(request: NextRequest) {
     const syncedTransfers = [];
     const transferMap = new Map<string, number>();
 
+    // El móvil conserva las ventas fuera de jornada para revisión. No aplicar
+    // sus transferencias, ni tocar existencias, aunque ya haya reabierto la caja.
+    const entradas = [...sales, ...(Array.isArray(body.transfers) ? body.transfers : [])];
+    const fechas = entradas.map(item => item.fecha || null);
+    const bloqueadas = await query(
+      `SELECT i-1 AS idx, c.jornada::text dia
+       FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS f(fecha,i)
+       JOIN cuadres_caja c ON c.punto=$1 AND c.jornada=(f.fecha::timestamp-interval '6 hours')::date
+       WHERE f.fecha::timestamp >= date_trunc('second',c.cierre AT TIME ZONE 'America/Havana')`,
+      [vendedorId, JSON.stringify(fechas)]
+    );
+    const retenidas = new Set<any>();
+    const transferenciasRetenidas = new Set<string>();
+    for (const row of bloqueadas.rows) {
+      const item = entradas[Number(row.idx)];
+      retenidas.add(item);
+      const numero = item.numeroTransaccion || item.numero_transaccion;
+      if (numero) transferenciasRetenidas.add(numero);
+      if (Number(row.idx) >= sales.length) continue;
+      const ref = item.uuid || item.id_local;
+      await query(
+        `INSERT INTO ventas_revision_caja(punto,jornada,referencia,fecha,producto,cantidad)
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+        [vendedorId,row.dia,ref || item.fecha+'-'+item.productoId,item.fecha,item.productoId,item.cantidad]
+      );
+      errors.push({id_local: item.id_local || ref, codigo:'CAJA_CERRADA', error:'Venta posterior al cierre. Retenida para revisión.'});
+    }
+
     // 1. Sincronizar transferencias primero para asociar su ID a las ventas
     if (body.transfers && Array.isArray(body.transfers)) {
       for (const t of body.transfers) {
+        if (retenidas.has(t) || transferenciasRetenidas.has(t.numeroTransaccion)) continue;
         try {
           const { id_local, clienteNombre, clienteTelefono, clienteCarnet, numeroTransaccion, banco, cuentaBancoId, cuentaNombre, cuentaNumero, monto, fecha, detalles, vendedorNombre } = t;
           if (!clienteNombre || !numeroTransaccion || !banco) continue;
@@ -79,6 +108,7 @@ export async function POST(request: NextRequest) {
 
     // 2. Sincronizar ventas
     for (const sale of sales) {
+        if (retenidas.has(sale)) continue;
         const { 
           productoId, cantidad, fecha, parametros, id_local, uuid, metodoPago, montoEfectivo, montoTransferencia,
           clienteNombre, cliente_nombre,
