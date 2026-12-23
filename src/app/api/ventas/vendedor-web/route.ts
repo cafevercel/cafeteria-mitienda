@@ -64,8 +64,16 @@ async function handle(req: NextRequest) {
     });
   } catch (error) {
     if (error instanceof Error && /^(Stock insuficiente|Producto no encontrado|Cantidad inválida|Revisa las cantidades|Datos de transferencia)/.test(error.message)) return fail(error.message,409);
-    console.error('Error al registrar venta web',error);
-    return fail('No se pudo registrar la venta',500);
+    const referencia = crypto.randomUUID().slice(0, 8);
+    const codigo = (error as {code?: string})?.code;
+    console.error('Error al registrar venta web', { referencia, punto, codigo, error });
+    if (codigo === '42P01' || codigo === '42703' || codigo === '42883') {
+      return fail(`Falta una tabla, columna o función en la base de datos. Referencia: ${referencia}.`, 503);
+    }
+    if (error instanceof Error && /CAJA_CERRADA|JORNADA_ANTERIOR/.test(error.message)) {
+      return fail(`La base de datos bloqueó la venta por el cierre de caja. Revisa la migración de cuadres. Referencia: ${referencia}.`, 409);
+    }
+    return fail(`Error del servidor al registrar la venta. Referencia: ${referencia}.`,500);
   }
 }
 export { handle as GET, handle as POST };
