@@ -29,10 +29,10 @@ export async function POST(request: NextRequest) {
     const entradas = [...sales, ...(Array.isArray(body.transfers) ? body.transfers : [])];
     const fechas = entradas.map(item => item.fecha || null);
     const bloqueadas = await query(
-      `SELECT i-1 AS idx, c.jornada::text dia
+      `SELECT i-1 AS idx, (f.fecha::timestamp-interval '6 hours')::date::text dia
        FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS f(fecha,i)
-       JOIN cuadres_caja c ON c.punto=$1 AND c.jornada=(f.fecha::timestamp-interval '6 hours')::date
-       WHERE f.fecha::timestamp >= date_trunc('second',c.cierre AT TIME ZONE 'America/Havana')`,
+       LEFT JOIN cuadres_caja c ON c.punto=$1 AND c.jornada=(f.fecha::timestamp-interval '6 hours')::date
+       WHERE (f.fecha::timestamp-interval '6 hours')::date < jornada_caja() OR f.fecha::timestamp >= date_trunc('second',c.cierre AT TIME ZONE 'America/Havana')`,
       [vendedorId, JSON.stringify(fechas)]
     );
     const retenidas = new Set<any>();
@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
         }
         continue;
       }
-      errors.push({id_local: item.id_local || ref, codigo:'CAJA_CERRADA', error:'Venta posterior al cierre. Retenida para revisión.'});
+      errors.push({id_local: item.id_local || ref, codigo:'CAJA_CERRADA', error:'Venta retenida. Regístrala desde Pendientes en la web del vendedor.'});
     }
 
     // Un dispositivo que ya conoce la retención solo consulta su aprobación.

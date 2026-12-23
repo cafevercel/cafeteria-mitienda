@@ -56,6 +56,8 @@ async function run() {
   await db.exec(`create table usuarios(id serial primary key,nombre text,rol text,activo boolean default true);
  insert into usuarios(nombre,rol) values('Café','Vendedor'),('Mod','Moderador'),('Admin','Almacen');
  create table ventas(vendedor int, fecha timestamp,metodo_pago text,total numeric,monto_efectivo numeric,monto_transferencia numeric);
+ create table empleados(id int,usuario_id int,activo boolean);
+ insert into empleados values(5,1,true);
  create table productos(id int primary key,nombre text,precio numeric,precio_compra numeric,tiene_parametros boolean);
  insert into productos values(20,'Café',10,4,false);
  create table usuario_productos(usuario_id int,producto_id int,cantidad int);
@@ -68,12 +70,12 @@ async function run() {
   const migration = fs.readFileSync('src/sql/cuadres_caja.sql', 'utf8');
   await db.exec(migration);
   await db.exec(migration);
-  await db.exec(`insert into ventas values(1,jornada_caja()+time '05:59','efectivo',400,0,0),
+  await db.exec(`begin; select set_config('caja.venta_web','1',true); insert into ventas values(1,jornada_caja()+time '05:59','efectivo',400,0,0),
  (1,jornada_caja()+time '06:00','mixto',100,70,30),
  (1,jornada_caja()+time '06:01','transferencia',15,0,0),
  (1,jornada_caja()+time '06:02','efectivo',5,0,0);
  insert into inventarios_fisicos values(1,1,now(),2);
- insert into usuarios(nombre,rol) values('Otra','Moderador');`);
+ insert into usuarios(nombre,rol) values('Otra','Moderador'); commit;`);
   const s = await call('Moderador');
   assert.equal(+s.ef, 75);
   assert.equal(+s.tr, 45);
@@ -187,16 +189,29 @@ async function run() {
   assert.equal(history[0].revision[0].nombre, 'Café');
   const aprobar = { ...b, moderador: 2, accion: 'aprobar', referencia: 'a' };
   await call('Vendedor', 'POST', aprobar, 403);
-  await call('Almacen', 'POST', {...aprobar, moderador:4}, 404);
+  await call('Almacen', 'POST', aprobar, 403);
+  const web = load('src/app/api/ventas/vendedor-web/route.ts');
+  async function enviar(body, expected, audience = 'vendedor-web', punto=1) {
+    const token = jwt.sign({rol:'Vendedor',usuarioId:1,empleadoId:5,aud:audience},process.env.JWT_SECRET);
+    const method = body ? 'POST' : 'GET';
+    const result = await web[method](new NextRequest('http://localhost/api/ventas/vendedor-web?punto='+punto,{
+      method,headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}));
+    const data = await result.json();
+    assert.equal(result.status,expected,JSON.stringify(data));
+    return data;
+  }
+  const retained = (await enviar(undefined,200))[0];
+  await enviar(retained,401,'movil');
+  await enviar(retained,403,'vendedor-web',2);
   await db.exec('update ventas_revision_caja set datos=null');
-  await call('Almacen', 'POST', aprobar, 409);
+  await enviar(retained,409);
   const restored = await bulk.POST({ json: async () => ({ vendedorId:1, sales:[{...item,revision_caja:true}] }) });
   assert.equal((await restored.json()).errors[0].codigo, 'CAJA_CERRADA');
   await db.exec('update usuario_productos set cantidad=0');
-  await call('Almacen', 'POST', aprobar, 409);
+  await enviar(retained,409);
   await db.exec('update usuario_productos set cantidad=3');
-  await call('Almacen', 'POST', aprobar);
-  await call('Almacen', 'POST', aprobar);
+  await enviar(retained,200);
+  await enviar(retained,200);
   const replay = await bulk.POST({ json: async () => ({ vendedorId:1, sales:[item] }) });
   assert.equal((await replay.json()).synced[0].status, 'already_exists');
   assert.equal((await query('select cantidad from usuario_productos')).rows[0].cantidad, 2);
@@ -204,6 +219,15 @@ async function run() {
   assert.equal(updated[0].revision,null);
   assert.equal(+updated[0].ef,90);
   assert.equal(+updated[0].sistema_ef,75);
+  const antigua = {...item,fecha:'2020-03-01 14:00:00',id_local:'antigua'};
+  const old = await bulk.POST({json:async()=>({vendedorId:1,sales:[antigua]})});
+  assert.equal((await old.json()).errors[0].codigo,'CAJA_CERRADA');
+  await enviar((await enviar(undefined,200))[0],200);
+  await db.exec('update usuario_productos set cantidad=5');
+  const directa = {...item,id_local:'web-directa',fecha:s.jornada};
+  await enviar(directa,200);
+  await enviar(directa,200);
+  assert.equal((await query('select cantidad from usuario_productos')).rows[0].cantidad,4);
   assert.equal(libroCaja(history, true).Sheets.Consolidado.D5.v, 122);
   assert.equal(libroCaja(history, true).Sheets.Consolidado.B3, undefined);
   console.log(

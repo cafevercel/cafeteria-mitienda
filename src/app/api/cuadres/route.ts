@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
-import { registrarTransferencia, registrarVenta } from '@/lib/registrarVenta';
-import { query, transaction } from '@/lib/db';
+import { query } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
 const fail = (error: string, status = 400) =>
@@ -141,46 +140,11 @@ async function processCaja(req: NextRequest, trace: string) {
       return NextResponse.json(rows);
     }
     const { jornada, efectivo, transferencia, nota = '', ef, tr } = b;
-    if (req.method === 'POST' && b.accion === 'aprobar') {
-      if (role !== 'Almacen') return fail('Sin acceso', 403);
-      if (!date(jornada) || typeof b.referencia !== 'string' || !b.referencia) return fail('Revisa la venta seleccionada');
-      try {
-        return await transaction(async q => {
-          await q('SELECT pg_advisory_xact_lock(6060,$1::integer)', [p]);
-          const { rows: [r] } = await q(
-            `select r.*, r.fecha::text fecha_local from ventas_revision_caja r
-             join cuadres_caja c using(punto,jornada)
-             where r.punto=$1 and r.jornada=$2 and r.referencia=$3 and c.moderador=$4 for update of c,r`,
-            [p, jornada, b.referencia, mod],
-          );
-          if (!r) return fail('Venta por revisar no encontrada', 404);
-          if (r.venta_id) return NextResponse.json({ ok: true });
-          if (!r.datos) return fail('Sincroniza desde el dispositivo de origen para recuperar el detalle de la venta', 409);
-          await q("select set_config('caja.aprobar_referencia',$1,true)", [r.referencia]);
-          const transfers = new Map<string, number>();
-          if (r.transferencia) {
-            const saved = await registrarTransferencia(q, p, r.transferencia);
-            transfers.set(r.transferencia.numeroTransaccion, saved.server_id);
-          }
-          const sale = { ...r.datos, uuid: r.referencia, fecha: r.fecha_local, productoId: r.producto, cantidad: Number(r.cantidad) };
-          const saved = await registrarVenta(q, p, sale, transfers, true);
-          await q(`update ventas_revision_caja set venta_id=$4,transferencia_id=$5,aprobado_por=$6
-                   where punto=$1 and jornada=$2 and referencia=$3`,
-                  [p, jornada, r.referencia, saved.server_id, saved.transferencia_id, id]);
-          return NextResponse.json({ ok: true });
-        });
-      } catch (error) {
-        if (error instanceof Error && /^(Stock insuficiente|Producto no encontrado|Cantidad inválida|Revisa las cantidades|Datos de transferencia)/.test(error.message)) return fail(error.message, 409);
-        throw error;
-      }
-    }
+    if (b.accion === 'aprobar') return fail('Solo desde la web del vendedor', 403);
     if (req.method === 'DELETE' && role === 'Almacen') {
       if (!date(jornada)) return fail('Jornada inválida');
       const result = await query(
-        `with del_rev as (
-          delete from ventas_revision_caja where punto=$1 and jornada=$2
-        )
-        delete from cuadres_caja where punto=$1 and jornada=$2 and moderador=$3 returning punto`,
+        `delete from cuadres_caja where punto=$1 and jornada=$2 and moderador=$3 returning punto`,
         [p, jornada, mod],
       );
       return result.rows.length

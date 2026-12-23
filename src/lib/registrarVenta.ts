@@ -164,11 +164,11 @@ export async function registrarVenta(query: typeof dbQuery, vendedorId: number, 
       );
 
       if (!stockParam.rows.length || Number(stockParam.rows[0].cantidad) < Number(param.cantidad)) {
-        throw new Error(`Stock insuficiente para ${param.nombre}`);
+        throw new Error(`Stock insuficiente para ${param.nombre}. Disponibles: ${stockParam.rows[0]?.cantidad ?? 0}. Solicitadas: ${param.cantidad}.`);
       }
     }
   } else if (!tiene_parametros && Number(stock_disponible) < cant) {
-    throw new Error('Stock insuficiente');
+    throw new Error(`Stock insuficiente. Disponibles: ${stock_disponible}. Solicitadas: ${cant}.`);
   }
 
   // Determinar desgloses por método de pago

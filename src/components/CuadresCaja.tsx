@@ -143,19 +143,6 @@ export default function CuadresCaja({
   const sobrantes = sum((r) => Math.max(0, diferencia(r)));
   const neta = cash + bank - expected;
 
-  async function aprobar(r: Cuadre, referencia: string) {
-    setBusy(true);
-    setError('');
-    try {
-      await request('', { accion: 'aprobar', moderador, punto: r.punto, jornada: r.jornada, referencia }, 'POST');
-      reload(n => n + 1);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function save(r: Cuadre) {
     setBusy(true);
     setError('');
@@ -650,11 +637,7 @@ export default function CuadresCaja({
                             {r.revision.map((x) => (
                               <div key={x.referencia} className="flex flex-wrap items-center justify-between gap-2 py-1">
                                 <span>{x.fecha.replace('T', ' ')} · {x.nombre || 'Producto eliminado'} × {x.cantidad}</span>
-                                {x.completa ? (
-                                  <Button size="sm" disabled={busy} onClick={() => aprobar(r, x.referencia)}>
-                                    Aprobar venta
-                                  </Button>
-                                ) : <span>Sincroniza desde el dispositivo de origen para recuperar el detalle.</span>}
+                                <span>Pendiente en la web del vendedor</span>
                               </div>
                             ))}
                           </div>

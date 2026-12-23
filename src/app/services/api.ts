@@ -118,7 +118,7 @@ export const login = async (nombre: string, password: string): Promise<User> => 
 
 export const loginEmpleado = async (nombre: string, password: string): Promise<any> => {
   try {
-    const response = await api.post('/auth/login-empleado', { nombre, password });
+    const response = await api.post('/auth/login-empleado-web', { nombre, password });
     if (response.data.success && response.data.token) {
       localStorage.setItem('token', response.data.token);
       api.defaults.headers.common['Authorization'] = `Bearer ${response.data.token}`;
@@ -1668,4 +1668,4 @@ export const deleteCuentaBanco = async (id: number): Promise<void> => {
     console.error('Error al eliminar cuenta bancaria:', error);
     throw new Error(error.response?.data?.error || 'No se pudo eliminar la cuenta bancaria');
   }
-};
+};

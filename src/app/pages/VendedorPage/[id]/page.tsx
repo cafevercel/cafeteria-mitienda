@@ -17,7 +17,6 @@ import { format, parseISO, isValid, startOfWeek, endOfWeek, addDays } from 'date
 import { es } from 'date-fns/locale'
 import { OptimizedImage } from '@/components/OptimizedImage';
 import {
-  realizarVenta,
   getVentasMes,
   getTransaccionesProducto,
   getVentasProducto,
@@ -268,70 +267,16 @@ const useVendedorData = (vendedorId: string) => {
       return;
     }
 
-    let efectivoTotal = totalCarrito;
-    let transferenciaTotal = 0;
-
-    if (metodoPago === 'transferencia') {
-      efectivoTotal = 0;
-      transferenciaTotal = totalCarrito;
-    } else if (metodoPago === 'mixto') {
-      const eVal = parseFloat(montoEfectivoInput) || 0;
-      const tVal = parseFloat(montoTransferenciaInput) || 0;
-      if (Math.abs((eVal + tVal) - totalCarrito) > 0.5) {
-        toast({
-          title: "Monto no coincide",
-          description: `La suma de efectivo ($${eVal}) y transferencia ($${tVal}) debe ser igual al total ($${totalCarrito}).`,
-          variant: "destructive"
-        });
-        return;
-      }
-      efectivoTotal = eVal;
-      transferenciaTotal = tVal;
-    }
-
-    // Si offline, guardar directamente
-    if (!navigator.onLine) {
-      savePendingSale(productosSeleccionados);
+    if (metodoPago === 'mixto' && Math.abs((Number(montoEfectivoInput) || 0) +
+        (Number(montoTransferenciaInput) || 0) - totalCarrito) > 0.5) {
+      toast({ title: "Revisa los importes", description: "El efectivo y la transferencia deben sumar el total.", variant: "destructive" });
       return;
     }
-
     setIsProcessingVenta(true);
-
     try {
-      await Promise.all(productosSeleccionados.map(async producto => {
-        const cantidadTotal = producto.parametrosVenta
-          ? producto.parametrosVenta.reduce((sum, param) => sum + param.cantidad, 0)
-          : producto.cantidadVendida;
-        const itemTotal = producto.precio * cantidadTotal;
-        const proporcion = totalCarrito > 0 ? itemTotal / totalCarrito : 1;
-        const itemEfectivo = Math.round(efectivoTotal * proporcion * 100) / 100;
-        const itemTransferencia = Math.round(transferenciaTotal * proporcion * 100) / 100;
-
-        await realizarVenta(
-          producto.id,
-          cantidadTotal,
-          fecha,
-          producto.parametrosVenta,
-          vendedorId,
-          metodoPago,
-          itemEfectivo,
-          itemTransferencia
-        );
-      }));
-
-      setProductosSeleccionados([]);
-      setMontoEfectivoInput('');
-      setMontoTransferenciaInput('');
-      setMetodoPago('efectivo');
-      await fetchProductos();
-      await fetchVentasRegistro();
-      toast({ title: "Venta exitosa", description: "La venta se ha registrado en el servidor." });
-    } catch (error: any) {
-      console.error('Error al realizar la venta:', error);
-      const confirmSaveOffline = window.confirm("Error al conectar con el servidor. ¿Desea guardar la venta offline?");
-      if (confirmSaveOffline) {
-        savePendingSale(productosSeleccionados);
-      }
+      const ventas = savePendingSale(productosSeleccionados);
+      if (navigator.onLine) await enviarVentas(ventas);
+      else toast({title: 'Venta guardada en Pendientes'});
     } finally {
       setIsProcessingVenta(false);
     }
@@ -610,7 +555,7 @@ const useVendedorData = (vendedorId: string) => {
       const itemTransferencia = Math.round(transferenciaTotal * proporcion * 100) / 100;
 
       return {
-        id_local: `${Date.now()}_${p.id}`,
+        id_local: globalThis.crypto?.randomUUID?.() || `${Date.now()}_${p.id}_${Math.random().toString(36).slice(2)}`,
         productoId: p.id,
         nombre: p.nombre, // Para mostrar en la UI
         cantidad: cantidadTotal,
@@ -630,58 +575,67 @@ const useVendedorData = (vendedorId: string) => {
     setMontoEfectivoInput('');
     setMontoTransferenciaInput('');
     setMetodoPago('efectivo');
-    toast({
-      title: "Venta guardada offline",
-      description: "La venta se sincronizará cuando haya conexión.",
-    });
+    return salesToSave;
   }, [pendingSales, vendedorId, fecha, setProductosSeleccionados, totalCarrito, metodoPago, montoEfectivoInput, montoTransferenciaInput]);
 
-  const syncSales = useCallback(async () => {
-    if (pendingSales.length === 0 || isSyncing) return;
-    setIsSyncing(true);
+  const [retenidas, setRetenidas] = useState<any[]>([]);
+  const [errorPendientes, setErrorPendientes] = useState('');
+  const ventasWeb = useCallback(async (sale?: any) => {
+    const res = await fetch('/api/ventas/vendedor-web?punto=' + encodeURIComponent(vendedorId), {
+      method: sale ? 'POST' : 'GET', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('token') },
+      body: sale ? JSON.stringify(sale) : undefined
+    });
+    const result = await res.json();
+    if (!res.ok) throw Error(result.error || 'Error al comunicar con el servidor');
+    return result;
+  }, [vendedorId]);
+
+  const cargarRetenidas = useCallback(async () => {
     try {
-      const response = await fetch('/api/ventas/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sales: pendingSales, vendedorId })
-      });
+      setRetenidas(await ventasWeb());
+      setErrorPendientes('');
+    } catch (err) {
+      setErrorPendientes((err as Error).message);
+    }
+  }, [ventasWeb]);
+  useEffect(() => { void cargarRetenidas(); }, [cargarRetenidas]);
 
-      const result = await response.json();
-      if (result.success || (result.synced && result.synced.length > 0)) {
-        // Eliminar las que se sincronizaron con éxito
-        const syncedIds = result.synced.map((s: any) => s.id_local);
-        const remaining = pendingSales.filter(p => !syncedIds.includes(p.id_local));
-        
-        setPendingSales(remaining);
-        localStorage.setItem(`pendingSales_${vendedorId}`, JSON.stringify(remaining));
+  const pendientesVisibles = [...pendingSales, ...retenidas.filter(r =>
+    !pendingSales.some(local => local.id_local === r.id_local))];
 
-        if (result.errors && result.errors.length > 0) {
-          toast({
-            title: "Sincronización parcial",
-            description: `Se sincronizaron ${result.synced.length} ventas. ${result.errors.length} fallaron.`,
-            variant: "destructive"
-          });
-        } else {
-          toast({ 
-            title: "Sincronización exitosa", 
-            description: `Se sincronizaron ${result.synced.length} ventas.` 
-          });
-          await fetchVentasRegistro();
-          await fetchProductos();
+  const [informe, setInforme] = useState<{ enviadas: number; fallos: string[] } | null>(null);
+  const enviarVentas = async (ventas: any[]) => {
+    setIsSyncing(true);
+    let enviadas = 0;
+    const fallos: string[] = [];
+    try {
+      for (const sale of ventas) {
+        try {
+          await ventasWeb(sale);
+          const key = 'pendingSales_' + vendedorId;
+          const remaining = JSON.parse(localStorage.getItem(key) || '[]').filter((p: any) => p.id_local !== sale.id_local);
+          localStorage.setItem(key, JSON.stringify(remaining));
+          setPendingSales(remaining);
+          enviadas++;
+        } catch (err) {
+          fallos.push(`${sale.nombre} · ${formatDate(sale.fecha)} · Cantidad: ${sale.cantidad}. ${(err as Error).message}`);
+          if (!navigator.onLine) {
+            const restantes = ventas.length - enviadas - fallos.length;
+            if (restantes) fallos.push(`${restantes} ventas pendientes de enviar por falta de conexión.`);
+            break;
+          }
         }
-      } else {
-        throw new Error(result.error || 'Error al sincronizar');
       }
-    } catch (err: any) {
-      toast({
-        title: "Error de sincronización",
-        description: err.message,
-        variant: "destructive"
-      });
+      if (fallos.length) setInforme({ enviadas, fallos });
+      else toast({title: 'Ventas registradas', description: `${enviadas} registradas.`});
+      await cargarRetenidas();
+      if (enviadas) await Promise.all([fetchVentasRegistro(), fetchProductos()]);
     } finally {
       setIsSyncing(false);
     }
-  }, [pendingSales, vendedorId, fetchVentasRegistro, fetchProductos]);
+  };
+  const syncSales = () => enviarVentas(pendientesVisibles.filter(p => p.completa !== false));
 
   const handleScan = useCallback((barcode: string) => {
     if (!barcode) return;
@@ -784,9 +738,9 @@ const useVendedorData = (vendedorId: string) => {
     showBarcodeScanner,
     setShowBarcodeScanner,
     handleScan,
-    pendingSales,
+    pendingSales: pendientesVisibles,
     setPendingSales,
-    savePendingSale,
+    errorPendientes, cargarRetenidas, informe, setInforme,
     syncSales,
     isSyncing,
     parametrosDialogOpen,
@@ -1802,7 +1756,7 @@ export default function VendedorPage() {
     setShowBarcodeScanner,
     handleScan,
     pendingSales,
-    savePendingSale,
+    errorPendientes, cargarRetenidas, informe, setInforme,
     syncSales,
     isSyncing,
     parametrosDialogOpen,
@@ -2126,11 +2080,21 @@ export default function VendedorPage() {
           <Tabs defaultValue="vender">
             <TabsList>
               <TabsTrigger value="vender">Vender</TabsTrigger>
-              <TabsTrigger value="pendientes">
+              <TabsTrigger value="pendientes" onClick={() => void cargarRetenidas()}>
                 Pendientes {pendingSales.length > 0 && <span className="ml-1 px-1.5 py-0.5 bg-red-500 text-white text-[10px] rounded-full">{pendingSales.length}</span>}
               </TabsTrigger>
               <TabsTrigger value="registro">Registro de Ventas</TabsTrigger>
             </TabsList>
+            <Dialog open={!!informe} onOpenChange={open => { if (!open) setInforme(null); }}>
+              <DialogContent>
+                <DialogHeader><DialogTitle>Ventas pendientes después de sincronizar</DialogTitle></DialogHeader>
+                <p>Ventas registradas: {informe?.enviadas}</p>
+                <ul className="max-h-[50vh] list-disc space-y-2 overflow-y-auto pl-5">
+                  {informe?.fallos.map((mensaje, i) => <li key={i}>{mensaje}</li>)}
+                </ul>
+                <Button onClick={() => setInforme(null)}>Entendido</Button>
+              </DialogContent>
+            </Dialog>
             <TabsContent value="vender">
               <div className="space-y-4">
                 <h2 className="text-xl font-semibold">1. Selecciona la fecha</h2>
@@ -2448,7 +2412,7 @@ export default function VendedorPage() {
                       <Button
                         onClick={handleEnviarVenta}
                         className="w-full mt-2"
-                        disabled={isProcessingVenta}
+                        disabled={isProcessingVenta || isSyncing}
                       >
                         {isProcessingVenta ? (
                           <>
@@ -2470,12 +2434,13 @@ export default function VendedorPage() {
                   <h2 className="text-xl font-semibold">Ventas Pendientes</h2>
                   <Button 
                     onClick={syncSales} 
-                    disabled={isSyncing || pendingSales.length === 0}
+                    disabled={isSyncing || !pendingSales.some(p => p.completa !== false)}
                     className="bg-green-600 hover:bg-green-700 text-white"
                   >
                     {isSyncing ? "Sincronizando..." : `Sincronizar (${pendingSales.length})`}
                   </Button>
                 </div>
+                {errorPendientes && <p role="alert">{errorPendientes}</p>}
                 {pendingSales.length === 0 ? (
                   <div className="text-center py-8 text-gray-500 bg-white rounded-lg border border-dashed border-gray-300">
                     No hay ventas pendientes de sincronizar
@@ -2483,14 +2448,15 @@ export default function VendedorPage() {
                 ) : (
                   <div className="space-y-2">
                     {pendingSales.map((sale: any) => (
-                      <div key={sale.id_local} className="p-3 bg-white rounded-lg border border-orange-200 shadow-sm flex justify-between items-center">
+                      <div key={sale.id_local + (sale.jornada || '')} className="p-3 bg-white rounded-lg border border-orange-200 shadow-sm flex justify-between items-center">
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="font-semibold text-orange-950">{sale.nombre}</p>
-                            {renderMetodoPagoBadge(sale.metodoPago, sale.montoEfectivo, sale.montoTransferencia)}
+                            {sale.metodoPago && renderMetodoPagoBadge(sale.metodoPago, sale.montoEfectivo, sale.montoTransferencia)}
                           </div>
                           <p className="text-xs text-orange-700">{formatDate(sale.fecha)}</p>
                           <p className="text-sm font-medium">Cantidad: {sale.cantidad}</p>
+                          {sale.completa === false && <p>Sincroniza el dispositivo de origen para recuperar el detalle.</p>}
                           {sale.parametros && sale.parametros.length > 0 && (
                             <div className="text-xs text-gray-500 mt-1 bg-gray-50 p-1 rounded">
                               {sale.parametros.map((p: any) => `${p.nombre}: ${p.cantidad}`).join(', ')}

@@ -22,8 +22,13 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const caja = await query('SELECT 1 FROM cuadres_caja WHERE punto=$1 AND jornada=jornada_caja()', [vendedorId]);
-    if (caja.rows.length) return NextResponse.json({error:'Caja cerrada hasta las 6 a. m.'},{status:409});
+    const { rows: [estado] } = await query(
+      `SELECT ($2::timestamp-interval '6 hours')::date < jornada_caja() AS antigua,
+              EXISTS(SELECT 1 FROM cuadres_caja WHERE punto=$1 AND jornada=jornada_caja()) AS cerrada`,
+      [vendedorId, fecha]
+    );
+    if (estado.antigua) return NextResponse.json({error:'Las ventas de jornadas anteriores se registran desde la web del vendedor.'},{status:409});
+    if (estado.cerrada) return NextResponse.json({error:'Caja cerrada hasta las 6 a. m.'},{status:409});
     const fechaVenta = new Date(fecha);
     const vId = parseInt(vendedorId, 10);
     const pId = parseInt(productoId, 10);
@@ -258,6 +263,9 @@ export async function POST(request: NextRequest) {
     return response;
   } catch (error) {
     await query('ROLLBACK');
+    if (error instanceof Error && error.message.includes('JORNADA_ANTERIOR')) {
+      return NextResponse.json({error:'Las ventas de jornadas anteriores se registran desde la web del vendedor.'},{status:409});
+    }
     if (error instanceof Error && error.message.includes('CAJA_CERRADA')) {
       return NextResponse.json({error:'Caja cerrada hasta las 6 a. m.'},{status:409});
     }

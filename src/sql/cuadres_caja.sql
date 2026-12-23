@@ -28,6 +28,8 @@ ALTER TABLE ventas_revision_caja
  ADD COLUMN IF NOT EXISTS venta_id integer,
  ADD COLUMN IF NOT EXISTS transferencia_id integer,
  ADD COLUMN IF NOT EXISTS aprobado_por integer REFERENCES usuarios(id);
+-- Las jornadas antiguas también se revisan cuando nunca tuvieron un cierre.
+ALTER TABLE ventas_revision_caja DROP CONSTRAINT IF EXISTS ventas_revision_caja_punto_jornada_fkey;
 CREATE TABLE IF NOT EXISTS inicio_caja (
  punto integer PRIMARY KEY REFERENCES usuarios(id) ON DELETE CASCADE,
  desde date NOT NULL DEFAULT jornada_caja()
@@ -54,15 +56,13 @@ $$;
 CREATE OR REPLACE FUNCTION validar_caja_venta() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  PERFORM pg_advisory_xact_lock(6060,NEW.vendedor::int);
+ IF current_setting('caja.venta_web',true) = NEW.vendedor::text THEN RETURN NEW; END IF;
+ IF (NEW.fecha-interval '6 hours')::date < jornada_caja() THEN
+   RAISE EXCEPTION 'JORNADA_ANTERIOR';
+ END IF;
  IF EXISTS(SELECT 1 FROM cuadres_caja WHERE punto=NEW.vendedor AND
   jornada=(NEW.fecha-interval '6 hours')::date
-    AND NEW.fecha >= date_trunc('second',cierre AT TIME ZONE 'America/Havana'))
-    AND NOT EXISTS (
-      SELECT 1 FROM ventas_revision_caja r
-      WHERE r.punto=NEW.vendedor AND r.fecha=NEW.fecha AND r.venta_id IS NULL
-        AND r.referencia=current_setting('caja.aprobar_referencia',true)
-        AND r.referencia=to_jsonb(NEW)->>'id_local'
-    ) THEN
+    AND NEW.fecha >= date_trunc('second',cierre AT TIME ZONE 'America/Havana')) THEN
  RAISE EXCEPTION 'CAJA_CERRADA';
  END IF;
  RETURN NEW;
