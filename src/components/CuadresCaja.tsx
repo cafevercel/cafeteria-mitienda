@@ -300,15 +300,17 @@ export default function CuadresCaja({
             />
             Actualizar
           </Button>
-          <Button
-            size="sm"
-            className="min-h-9 sm:ml-auto bg-emerald-600 hover:bg-emerald-700 text-white"
-            disabled={!shown.length || loading || busy}
-            onClick={() => descargarCaja(shown, !inventario && point === '0')}
-          >
-            <Download className="w-4 h-4 mr-1.5" />
-            Descargar Excel
-          </Button>
+          {!inventario && (
+            <Button
+              size="sm"
+              className="min-h-9 sm:ml-auto bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={!shown.length || loading || busy}
+              onClick={() => descargarCaja(shown, point === '0')}
+            >
+              <Download className="w-4 h-4 mr-1.5" />
+              Descargar Excel
+            </Button>
+          )}
         </div>
       </div>
 
