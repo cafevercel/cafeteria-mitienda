@@ -74,6 +74,21 @@ export async function ensureDbSchema() {
   }
 }
 
+export async function transaction<T>(work: (q: typeof query) => Promise<T>): Promise<T> {
+  const client = await sql.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work((statement, params) => client.query(statement, params));
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function query(text: string, params?: any[]) {
   try {
     if (process.env.RUN_DB_MIGRATIONS === 'true') {

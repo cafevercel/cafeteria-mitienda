@@ -16,6 +16,8 @@ export type Cuadre = {
   revision?: {
     fecha: string;
     producto: number;
+    nombre: string | null;
+    completa: boolean;
     cantidad: number;
     referencia: string;
   }[];

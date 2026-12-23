@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS ventas_revision_caja (
  PRIMARY KEY(punto,jornada,referencia),
  FOREIGN KEY(punto,jornada) REFERENCES cuadres_caja(punto,jornada)
 );
+ALTER TABLE ventas_revision_caja
+ ADD COLUMN IF NOT EXISTS datos jsonb,
+ ADD COLUMN IF NOT EXISTS transferencia jsonb,
+ ADD COLUMN IF NOT EXISTS venta_id integer,
+ ADD COLUMN IF NOT EXISTS transferencia_id integer,
+ ADD COLUMN IF NOT EXISTS aprobado_por integer REFERENCES usuarios(id);
 CREATE TABLE IF NOT EXISTS inicio_caja (
  punto integer PRIMARY KEY REFERENCES usuarios(id) ON DELETE CASCADE,
  desde date NOT NULL DEFAULT jornada_caja()
@@ -50,7 +56,13 @@ BEGIN
  PERFORM pg_advisory_xact_lock(6060,NEW.vendedor::int);
  IF EXISTS(SELECT 1 FROM cuadres_caja WHERE punto=NEW.vendedor AND
   jornada=(NEW.fecha-interval '6 hours')::date
-    AND NEW.fecha >= date_trunc('second',cierre AT TIME ZONE 'America/Havana')) THEN
+    AND NEW.fecha >= date_trunc('second',cierre AT TIME ZONE 'America/Havana'))
+    AND NOT EXISTS (
+      SELECT 1 FROM ventas_revision_caja r
+      WHERE r.punto=NEW.vendedor AND r.fecha=NEW.fecha AND r.venta_id IS NULL
+        AND r.referencia=current_setting('caja.aprobar_referencia',true)
+        AND r.referencia=to_jsonb(NEW)->>'id_local'
+    ) THEN
  RAISE EXCEPTION 'CAJA_CERRADA';
  END IF;
  RETURN NEW;

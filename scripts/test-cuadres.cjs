@@ -21,7 +21,8 @@ function load(path) {
   new Function('require', 'exports', code)(
     (name) =>
       name === '@/lib/db'
-        ? { query, ensureDbSchema: async () => {} }
+        ? { query, ensureDbSchema: async () => {}, transaction: fn => db.transaction(tx => fn((s,p) => tx.query(s,p))) }
+        : name === '@/lib/registrarVenta' ? load('src/lib/registrarVenta.ts')
         : require(name),
     out,
   );
@@ -55,6 +56,14 @@ async function run() {
   await db.exec(`create table usuarios(id serial primary key,nombre text,rol text,activo boolean default true);
  insert into usuarios(nombre,rol) values('Café','Vendedor'),('Mod','Moderador'),('Admin','Almacen');
  create table ventas(vendedor int, fecha timestamp,metodo_pago text,total numeric,monto_efectivo numeric,monto_transferencia numeric);
+ create table productos(id int primary key,nombre text,precio numeric,precio_compra numeric,tiene_parametros boolean);
+ insert into productos values(20,'Café',10,4,false);
+ create table usuario_productos(usuario_id int,producto_id int,cantidad int);
+ insert into usuario_productos values(1,20,3);
+ alter table ventas add column id serial,add column id_local text,add column producto int,add column cantidad int,
+ add column precio_unitario numeric,add column precio_compra numeric,add column cliente_nombre text,add column cliente_carnet text,
+ add column cliente_telefono text,add column numero_transaccion text,add column banco text,add column cuenta_banco_id int,
+ add column cuenta_nombre text,add column cuenta_numero text,add column transferencia_id int;
  create table inventarios_fisicos(id int,vendedor_id int,fecha timestamp,moderador_id int);`);
   const migration = fs.readFileSync('src/sql/cuadres_caja.sql', 'utf8');
   await db.exec(migration);
@@ -110,7 +119,7 @@ async function run() {
     productoId: 20,
     cantidad: 1,
     id_local: 'a',
-    numeroTransaccion: 't',
+    metodoPago: 'efectivo',
   };
   const res = await bulk.POST({
     json: async () => ({ vendedorId: 1, sales: [item], transfers: [item] }),
@@ -175,7 +184,26 @@ async function run() {
     'punto=0&moderador=2',
   );
   assert.equal(history.length, 1);
-  assert.equal(history[0].revision.length, 1);
+  assert.equal(history[0].revision[0].nombre, 'Café');
+  const aprobar = { ...b, moderador: 2, accion: 'aprobar', referencia: 'a' };
+  await call('Vendedor', 'POST', aprobar, 403);
+  await call('Almacen', 'POST', {...aprobar, moderador:4}, 404);
+  await db.exec('update ventas_revision_caja set datos=null');
+  await call('Almacen', 'POST', aprobar, 409);
+  const restored = await bulk.POST({ json: async () => ({ vendedorId:1, sales:[{...item,revision_caja:true}] }) });
+  assert.equal((await restored.json()).errors[0].codigo, 'CAJA_CERRADA');
+  await db.exec('update usuario_productos set cantidad=0');
+  await call('Almacen', 'POST', aprobar, 409);
+  await db.exec('update usuario_productos set cantidad=3');
+  await call('Almacen', 'POST', aprobar);
+  await call('Almacen', 'POST', aprobar);
+  const replay = await bulk.POST({ json: async () => ({ vendedorId:1, sales:[item] }) });
+  assert.equal((await replay.json()).synced[0].status, 'already_exists');
+  assert.equal((await query('select cantidad from usuario_productos')).rows[0].cantidad, 2);
+  const updated = await call('Almacen','GET',undefined,200,'punto=1&moderador=2');
+  assert.equal(updated[0].revision,null);
+  assert.equal(+updated[0].ef,90);
+  assert.equal(+updated[0].sistema_ef,75);
   assert.equal(libroCaja(history, true).Sheets.Consolidado.D5.v, 122);
   assert.equal(libroCaja(history, true).Sheets.Consolidado.B3, undefined);
   console.log(
