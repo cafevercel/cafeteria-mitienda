@@ -12,7 +12,15 @@ async function handle(req: NextRequest) {
   let actor: jwt.JwtPayload;
   try {
     actor = jwt.verify((req.headers.get('authorization') || '').replace(/^Bearer /, ''), secret,
-      { algorithms: ['HS256'], audience: 'vendedor-web' }) as jwt.JwtPayload;
+      { algorithms: ['HS256'] }) as jwt.JwtPayload;
+    if (actor.aud === undefined) {
+      // Las sesiones anteriores comparten formato con las del escáner.
+      if (req.headers.get('sec-fetch-site') !== 'same-origin') {
+        return fail('Abre la página del vendedor para registrar la venta.', 403);
+      }
+    } else if (actor.aud !== 'vendedor-web') {
+      return fail('La sesión no corresponde a la web del vendedor.', 401);
+    }
   } catch {
     return fail('Vuelve a iniciar sesión en la web como empleado.', 401);
   }

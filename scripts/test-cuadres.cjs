@@ -191,17 +191,19 @@ async function run() {
   await call('Vendedor', 'POST', aprobar, 403);
   await call('Almacen', 'POST', aprobar, 403);
   const web = load('src/app/api/ventas/vendedor-web/route.ts');
-  async function enviar(body, expected, audience = 'vendedor-web', punto=1) {
-    const token = jwt.sign({rol:'Vendedor',usuarioId:1,empleadoId:5,aud:audience},process.env.JWT_SECRET);
+  async function enviar(body, expected, audience = null, punto=1, browser=true) {
+    const token = jwt.sign({rol:'Vendedor',usuarioId:1,empleadoId:5,...(audience ? {aud:audience} : {})},process.env.JWT_SECRET);
     const method = body ? 'POST' : 'GET';
     const result = await web[method](new NextRequest('http://localhost/api/ventas/vendedor-web?punto='+punto,{
-      method,headers:{authorization:'Bearer '+token},body:JSON.stringify(body)}));
+      method,headers:{authorization:'Bearer '+token,...(browser ? {'sec-fetch-site':'same-origin'} : {})},body:JSON.stringify(body)}));
     const data = await result.json();
     assert.equal(result.status,expected,JSON.stringify(data));
     return data;
   }
   const retained = (await enviar(undefined,200))[0];
   await enviar(retained,401,'movil');
+  await enviar(retained,403,null,1,false);
+  await enviar(undefined,200,'vendedor-web');
   await enviar(retained,403,'vendedor-web',2);
   await db.exec('update ventas_revision_caja set datos=null');
   await enviar(retained,409);
